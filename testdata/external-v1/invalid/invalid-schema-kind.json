@@ -1,0 +1,5 @@
+{
+  "kind": "event",
+  "schema": "bellhop.external.v1",
+  "source": "gh_watch"
+}

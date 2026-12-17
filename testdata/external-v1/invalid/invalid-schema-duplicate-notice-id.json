@@ -1,0 +1,31 @@
+{
+  "kind": "snapshot",
+  "notices": [
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_1",
+      "expires_at_unix": 1766003600,
+      "id": "dup:1",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_2",
+      "expires_at_unix": 1766003600,
+      "id": "dup:1",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    }
+  ],
+  "schema": "bellhop.external.v1",
+  "source": "gh_watch"
+}

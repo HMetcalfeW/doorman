@@ -1,0 +1,54 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: format, vet, build, test, fuzz, corpus
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Format check
+        run: test -z "$(gofmt -l .)"
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Static build
+        run: CGO_ENABLED=0 go build ./...
+
+      - name: Test with race detector and coverage gate
+        run: |
+          go test -race -coverprofile=coverage.out ./...
+          total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub(/%/, "", $3); print $3}')
+          echo "Total coverage: ${total}%"
+          awk -v pct="$total" 'BEGIN { exit (pct + 0 < 85.0) }'
+
+      - name: Fuzz config parser
+        run: go test -fuzz=FuzzConfigParser -fuzztime=5s ./internal/config
+
+      - name: Fuzz sanitizer
+        run: go test -fuzz=FuzzSanitizer -fuzztime=5s ./internal/externalwire
+
+      - name: Verify external-v1 corpus checksums
+        run: (cd testdata/external-v1 && shasum -a 256 -c SHA256SUMS)

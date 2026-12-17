@@ -1,0 +1,163 @@
+{
+  "kind": "snapshot",
+  "notices": [
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_0",
+      "expires_at_unix": 1766003600,
+      "id": "n:0",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_1",
+      "expires_at_unix": 1766003600,
+      "id": "n:1",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_2",
+      "expires_at_unix": 1766003600,
+      "id": "n:2",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_3",
+      "expires_at_unix": 1766003600,
+      "id": "n:3",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_4",
+      "expires_at_unix": 1766003600,
+      "id": "n:4",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_5",
+      "expires_at_unix": 1766003600,
+      "id": "n:5",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_6",
+      "expires_at_unix": 1766003600,
+      "id": "n:6",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_7",
+      "expires_at_unix": 1766003600,
+      "id": "n:7",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_8",
+      "expires_at_unix": 1766003600,
+      "id": "n:8",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_9",
+      "expires_at_unix": 1766003600,
+      "id": "n:9",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_10",
+      "expires_at_unix": 1766003600,
+      "id": "n:10",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_11",
+      "expires_at_unix": 1766003600,
+      "id": "n:11",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "detail": "All required checks passed",
+      "event_id": "e_12",
+      "expires_at_unix": 1766003600,
+      "id": "n:12",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    }
+  ],
+  "schema": "bellhop.external.v1",
+  "source": "gh_watch"
+}

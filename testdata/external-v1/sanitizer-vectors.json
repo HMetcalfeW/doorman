@@ -1,0 +1,186 @@
+{
+  "filter_vectors": [
+    {
+      "expected": "PR #42 ready to merge",
+      "input": "PR #42 ready to merge",
+      "name": "plain_ascii"
+    },
+    {
+      "expected": "CI failed on main",
+      "input": "\u001b[31mCI failed\u001b[0m on main",
+      "name": "ansi_csi_sgr"
+    },
+    {
+      "expected": "OK!",
+      "input": "\u001b[1;32;40mOK\u001b[0 q!",
+      "name": "ansi_csi_params_and_intermediates"
+    },
+    {
+      "expected": "PR #1",
+      "input": "\u001b]8;;https://github.com/owner/repo/pull/1\u0007PR #1\u001b]8;;\u0007",
+      "name": "ansi_osc_bel_terminator"
+    },
+    {
+      "expected": "PR ready",
+      "input": "\u001b]0;Window Title\u001b\\PR ready",
+      "name": "ansi_osc_st_terminator"
+    },
+    {
+      "expected": "hello[31",
+      "input": "hello\u001b[31",
+      "name": "ansi_incomplete_trailing_csi"
+    },
+    {
+      "expected": "hello]0;unterminated",
+      "input": "hello\u001b]0;unterminated",
+      "name": "ansi_incomplete_trailing_osc"
+    },
+    {
+      "expected": "",
+      "input": "\u009b31m",
+      "name": "ansi_c1_csi_only"
+    },
+    {
+      "expected": "Red",
+      "input": "\u009b1;31mRed\u009b0m",
+      "name": "ansi_c1_csi_text"
+    },
+    {
+      "expected": "OK",
+      "input": "\u009d0;hidden\u009cOK",
+      "name": "ansi_c1_osc_c1_st"
+    },
+    {
+      "expected": "OK",
+      "input": "\u001b]0;hidden\u009cOK",
+      "name": "ansi_esc_osc_c1_st"
+    },
+    {
+      "expected": "OK",
+      "input": "\u009d0;hidden\u0007OK",
+      "name": "ansi_c1_osc_bel"
+    },
+    {
+      "expected": "OK",
+      "input": "\u009d0;hidden\u001b\\OK",
+      "name": "ansi_c1_osc_esc_st"
+    },
+    {
+      "expected": "line1  line2 end",
+      "input": "line1\r\nline2\tend",
+      "name": "whitespace_folding_cr_lf_tab"
+    },
+    {
+      "expected": "abcdef",
+      "input": "a\u202eb\u2066c\u2069d\u200ee\u202af",
+      "name": "bidi_overrides_and_isolates"
+    },
+    {
+      "expected": "foobarbaz",
+      "input": "foo\u200bbar\u200dbaz",
+      "name": "zwsp_and_zwj"
+    },
+    {
+      "expected": "tagend",
+      "input": "tag\udb40\udc01\udb40\udc61\udb40\udc7fend",
+      "name": "unicode_tags_plane14"
+    },
+    {
+      "expected": "vsok",
+      "input": "vs\u180b\u180d\u180f\ufe00\ufe0f\udb40\udd00\udb40\uddefok",
+      "name": "variation_selectors"
+    },
+    {
+      "expected": "abc",
+      "input": "a\u0000\u0007\u001fb\u007f\u0080\u0085\u009fc",
+      "name": "c0_del_c1_controls"
+    },
+    {
+      "expected": "abc",
+      "input": "a\u2028b\u2029c",
+      "name": "line_and_paragraph_separators"
+    },
+    {
+      "expected": "abcd",
+      "input": "a\u00a0b\u2003c\u3000d",
+      "name": "non_ascii_spaces_nbsp_emspace"
+    },
+    {
+      "expected": "ab",
+      "input": "a\ue000\uf8ff\udb80\udc00b",
+      "name": "private_use_area"
+    },
+    {
+      "expected": "v15ok",
+      "input": "v15\u1c89\ud83e\ude89ok",
+      "name": "unassigned_in_unicode_15_1_assigned_in_16_0"
+    },
+    {
+      "expected": "\u78ba\u8a8d e\u0301 \u2705",
+      "input": "\u78ba\u8a8d e\u0301 \u2705",
+      "name": "allowed_cjk_combining_and_symbols"
+    },
+    {
+      "expected": "",
+      "input": "\u001b[31m\u202e\u200b\u0000\ufe0f\u001b[0m",
+      "name": "all_disallowed_yields_empty"
+    }
+  ],
+  "truncate_vectors": [
+    {
+      "expected": "ready",
+      "input": "ready",
+      "max_scalars": 10,
+      "name": "shorter_than_limit"
+    },
+    {
+      "expected": "ready",
+      "input": "ready",
+      "max_scalars": 5,
+      "name": "exact_limit"
+    },
+    {
+      "expected": "ready",
+      "input": "ready to merge",
+      "max_scalars": 5,
+      "name": "ascii_over_limit"
+    },
+    {
+      "expected": "abcd",
+      "input": "\u001b[31m\u202eabcdef\u001b[0m",
+      "max_scalars": 4,
+      "name": "strip_before_counting"
+    },
+    {
+      "expected": "e\u0301",
+      "input": "e\u0301xyz",
+      "max_scalars": 2,
+      "name": "combining_mark_counts_as_scalar_keep_both"
+    },
+    {
+      "expected": "e",
+      "input": "e\u0301xyz",
+      "max_scalars": 1,
+      "name": "combining_mark_counts_as_scalar_split"
+    },
+    {
+      "expected": "\u65e5\u672c\u8a9e",
+      "input": "\u65e5\u672c\u8a9e\u30c6\u30b9\u30c8",
+      "max_scalars": 3,
+      "name": "cjk_scalar_count"
+    },
+    {
+      "expected": "",
+      "input": "abc",
+      "max_scalars": 0,
+      "name": "zero_limit"
+    },
+    {
+      "expected": "",
+      "input": "abc",
+      "max_scalars": -5,
+      "name": "negative_limit"
+    }
+  ],
+  "unicode_version": "15.1.0"
+}

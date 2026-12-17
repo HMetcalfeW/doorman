@@ -1,0 +1,71 @@
+{
+  "kind": "snapshot",
+  "notices": [
+    {
+      "event_id": "evt_pair_1",
+      "expires_at_unix": 1766003600,
+      "id": "pair:1:ready_to_merge:attention",
+      "kind": "ready_to_merge",
+      "title": "Pair 1: ready_to_merge/attention",
+      "urgency": "attention"
+    },
+    {
+      "event_id": "evt_pair_2",
+      "expires_at_unix": 1766003600,
+      "id": "pair:2:review_passed:done",
+      "kind": "review_passed",
+      "title": "Pair 2: review_passed/done",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_pair_3",
+      "expires_at_unix": 1766003600,
+      "id": "pair:3:changes_requested:attention",
+      "kind": "changes_requested",
+      "title": "Pair 3: changes_requested/attention",
+      "urgency": "attention"
+    },
+    {
+      "event_id": "evt_pair_4",
+      "expires_at_unix": 1766003600,
+      "id": "pair:4:ci_failed:error",
+      "kind": "ci_failed",
+      "title": "Pair 4: ci_failed/error",
+      "urgency": "error"
+    },
+    {
+      "event_id": "evt_pair_5",
+      "expires_at_unix": 1766003600,
+      "id": "pair:5:conflict:error",
+      "kind": "conflict",
+      "title": "Pair 5: conflict/error",
+      "urgency": "error"
+    },
+    {
+      "event_id": "evt_pair_6",
+      "expires_at_unix": 1766003600,
+      "id": "pair:6:needs_update:attention",
+      "kind": "needs_update",
+      "title": "Pair 6: needs_update/attention",
+      "urgency": "attention"
+    },
+    {
+      "event_id": "evt_pair_7",
+      "expires_at_unix": 1766003600,
+      "id": "pair:7:merged:done",
+      "kind": "merged",
+      "title": "Pair 7: merged/done",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_pair_8",
+      "expires_at_unix": 1766003600,
+      "id": "pair:8:merged_different_head:attention",
+      "kind": "merged_different_head",
+      "title": "Pair 8: merged_different_head/attention",
+      "urgency": "attention"
+    }
+  ],
+  "schema": "bellhop.external.v1",
+  "source": "pair_probe"
+}

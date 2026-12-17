@@ -1,0 +1,105 @@
+{
+  "acks": [
+    {
+      "kind": "ping_ok",
+      "name": "ping_ok",
+      "wire_line": "{\"ok\":true}\n"
+    },
+    {
+      "accepted": 0,
+      "kind": "snapshot_ok",
+      "name": "snapshot_ok_0",
+      "wire_line": "{\"ok\":true,\"accepted\":0}\n"
+    },
+    {
+      "accepted": 3,
+      "kind": "snapshot_ok",
+      "name": "snapshot_ok_3",
+      "wire_line": "{\"ok\":true,\"accepted\":3}\n"
+    },
+    {
+      "accepted": 12,
+      "kind": "snapshot_ok",
+      "name": "snapshot_ok_12",
+      "wire_line": "{\"ok\":true,\"accepted\":12}\n"
+    },
+    {
+      "error": "rate_limited",
+      "kind": "rejected",
+      "name": "rejected_rate_limited",
+      "wire_line": "{\"ok\":false,\"error\":\"rate_limited\"}\n"
+    },
+    {
+      "error": "timeout",
+      "kind": "rejected",
+      "name": "rejected_timeout",
+      "wire_line": "{\"ok\":false,\"error\":\"timeout\"}\n"
+    },
+    {
+      "error": "source_limit",
+      "kind": "rejected",
+      "name": "rejected_source_limit",
+      "wire_line": "{\"ok\":false,\"error\":\"source_limit\"}\n"
+    },
+    {
+      "error": "store_full",
+      "kind": "rejected",
+      "name": "rejected_store_full",
+      "wire_line": "{\"ok\":false,\"error\":\"store_full\"}\n"
+    },
+    {
+      "error": "event_history_full",
+      "kind": "rejected",
+      "name": "rejected_event_history_full",
+      "wire_line": "{\"ok\":false,\"error\":\"event_history_full\"}\n"
+    },
+    {
+      "error": "disabled",
+      "kind": "rejected",
+      "name": "rejected_disabled",
+      "wire_line": "{\"ok\":false,\"error\":\"disabled\"}\n"
+    },
+    {
+      "error": "unknown_field",
+      "kind": "rejected",
+      "name": "rejected_unknown_field",
+      "wire_line": "{\"ok\":false,\"error\":\"unknown_field\"}\n"
+    },
+    {
+      "error": "invalid_schema",
+      "kind": "rejected",
+      "name": "rejected_invalid_schema",
+      "wire_line": "{\"ok\":false,\"error\":\"invalid_schema\"}\n"
+    },
+    {
+      "error": "invalid_pair",
+      "kind": "rejected",
+      "name": "rejected_invalid_pair",
+      "wire_line": "{\"ok\":false,\"error\":\"invalid_pair\"}\n"
+    },
+    {
+      "error": "invalid_url",
+      "kind": "rejected",
+      "name": "rejected_invalid_url",
+      "wire_line": "{\"ok\":false,\"error\":\"invalid_url\"}\n"
+    },
+    {
+      "error": "invalid_expiry",
+      "kind": "rejected",
+      "name": "rejected_invalid_expiry",
+      "wire_line": "{\"ok\":false,\"error\":\"invalid_expiry\"}\n"
+    },
+    {
+      "error": "oversize",
+      "kind": "rejected",
+      "name": "rejected_oversize",
+      "wire_line": "{\"ok\":false,\"error\":\"oversize\"}\n"
+    },
+    {
+      "error": "malformed_json",
+      "kind": "rejected",
+      "name": "rejected_malformed_json",
+      "wire_line": "{\"ok\":false,\"error\":\"malformed_json\"}\n"
+    }
+  ]
+}

@@ -1,0 +1,191 @@
+{
+  "error_codes": [
+    "rate_limited",
+    "timeout",
+    "source_limit",
+    "store_full",
+    "event_history_full",
+    "disabled",
+    "unknown_field",
+    "invalid_schema",
+    "invalid_pair",
+    "invalid_url",
+    "invalid_expiry",
+    "oversize",
+    "malformed_json"
+  ],
+  "kinds": [
+    "ready_to_merge",
+    "review_passed",
+    "changes_requested",
+    "ci_failed",
+    "conflict",
+    "needs_update",
+    "merged",
+    "merged_different_head",
+    "closed",
+    "stale_head",
+    "incomplete_snapshot",
+    "policy_blocked",
+    "info"
+  ],
+  "legal_pairs": [
+    {
+      "alert_eligible": true,
+      "gentle_chime": false,
+      "kind": "ready_to_merge",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": "Local PR signal · ready to merge",
+      "shows_notice_mark": true,
+      "urgency": "attention"
+    },
+    {
+      "alert_eligible": true,
+      "gentle_chime": true,
+      "kind": "review_passed",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": "Local PR signal · review passed",
+      "shows_notice_mark": true,
+      "urgency": "done"
+    },
+    {
+      "alert_eligible": true,
+      "gentle_chime": false,
+      "kind": "changes_requested",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": "Local PR signal · review feedback",
+      "shows_notice_mark": true,
+      "urgency": "attention"
+    },
+    {
+      "alert_eligible": true,
+      "gentle_chime": false,
+      "kind": "ci_failed",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": "Local PR signal · checks failed",
+      "shows_notice_mark": true,
+      "urgency": "error"
+    },
+    {
+      "alert_eligible": true,
+      "gentle_chime": false,
+      "kind": "conflict",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": "Local PR signal · merge conflict",
+      "shows_notice_mark": true,
+      "urgency": "error"
+    },
+    {
+      "alert_eligible": false,
+      "gentle_chime": false,
+      "kind": "needs_update",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": null,
+      "shows_notice_mark": true,
+      "urgency": "attention"
+    },
+    {
+      "alert_eligible": true,
+      "gentle_chime": true,
+      "kind": "merged",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": "Local PR signal · merged",
+      "shows_notice_mark": true,
+      "urgency": "done"
+    },
+    {
+      "alert_eligible": true,
+      "gentle_chime": false,
+      "kind": "merged_different_head",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": "Local PR signal · merge needs review",
+      "shows_notice_mark": true,
+      "urgency": "attention"
+    },
+    {
+      "alert_eligible": false,
+      "gentle_chime": false,
+      "kind": "closed",
+      "non_actionable_for_eviction": true,
+      "ntfy_message": null,
+      "shows_notice_mark": false,
+      "urgency": "done"
+    },
+    {
+      "alert_eligible": false,
+      "gentle_chime": false,
+      "kind": "stale_head",
+      "non_actionable_for_eviction": true,
+      "ntfy_message": null,
+      "shows_notice_mark": true,
+      "urgency": "done"
+    },
+    {
+      "alert_eligible": false,
+      "gentle_chime": false,
+      "kind": "incomplete_snapshot",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": null,
+      "shows_notice_mark": true,
+      "urgency": "error"
+    },
+    {
+      "alert_eligible": false,
+      "gentle_chime": false,
+      "kind": "policy_blocked",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": null,
+      "shows_notice_mark": true,
+      "urgency": "error"
+    },
+    {
+      "alert_eligible": false,
+      "gentle_chime": false,
+      "kind": "info",
+      "non_actionable_for_eviction": true,
+      "ntfy_message": null,
+      "shows_notice_mark": false,
+      "urgency": "done"
+    },
+    {
+      "alert_eligible": true,
+      "gentle_chime": false,
+      "kind": "info",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": null,
+      "shows_notice_mark": true,
+      "urgency": "attention"
+    },
+    {
+      "alert_eligible": true,
+      "gentle_chime": false,
+      "kind": "info",
+      "non_actionable_for_eviction": false,
+      "ntfy_message": null,
+      "shows_notice_mark": true,
+      "urgency": "error"
+    }
+  ],
+  "limits": {
+    "max_ack_bytes": 256,
+    "max_active_notices_global": 24,
+    "max_alerted_per_source": 512,
+    "max_detail_scalars": 120,
+    "max_dismissed_per_source": 256,
+    "max_event_id_length": 64,
+    "max_frame_bytes": 16384,
+    "max_id_length": 200,
+    "max_notices_per_snapshot": 12,
+    "max_source_length": 24,
+    "max_sources": 8,
+    "max_title_scalars": 64,
+    "max_ttl_seconds": 86400,
+    "max_worktree_bytes": 1024
+  },
+  "schema": "bellhop.external.v1",
+  "urgencies": [
+    "done",
+    "attention",
+    "error"
+  ]
+}

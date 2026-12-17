@@ -1,0 +1,37 @@
+{
+  "kind": "snapshot",
+  "notices": [
+    {
+      "detail": "Line1\nLine2\u202e",
+      "event_id": "evt_pr_42",
+      "expires_at_unix": 1766003600,
+      "id": "gh:owner/repo#42",
+      "kind": "ready_to_merge",
+      "reconcile": true,
+      "title": "\u001b[32mPR #42\u001b[0m ready\tto merge",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    },
+    {
+      "event_id": "evt_issue_99",
+      "expires_at_unix": 1766001800,
+      "id": "gh:owner/repo#99",
+      "kind": "info",
+      "reconcile": false,
+      "title": "Issue #99 mentioned",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/issues/99"
+    },
+    {
+      "event_id": "evt_expired_10",
+      "expires_at_unix": 1765999000,
+      "id": "gh:owner/repo#10",
+      "kind": "merged",
+      "title": "PR #10 already expired at wire decode",
+      "urgency": "done"
+    }
+  ],
+  "schema": "bellhop.external.v1",
+  "source": "gh_watch"
+}

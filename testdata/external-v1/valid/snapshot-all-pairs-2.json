@@ -1,0 +1,63 @@
+{
+  "kind": "snapshot",
+  "notices": [
+    {
+      "event_id": "evt_pair_9",
+      "expires_at_unix": 1766003600,
+      "id": "pair:9:closed:done",
+      "kind": "closed",
+      "title": "Pair 9: closed/done",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_pair_10",
+      "expires_at_unix": 1766003600,
+      "id": "pair:10:stale_head:done",
+      "kind": "stale_head",
+      "title": "Pair 10: stale_head/done",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_pair_11",
+      "expires_at_unix": 1766003600,
+      "id": "pair:11:incomplete_snapshot:error",
+      "kind": "incomplete_snapshot",
+      "title": "Pair 11: incomplete_snapshot/error",
+      "urgency": "error"
+    },
+    {
+      "event_id": "evt_pair_12",
+      "expires_at_unix": 1766003600,
+      "id": "pair:12:policy_blocked:error",
+      "kind": "policy_blocked",
+      "title": "Pair 12: policy_blocked/error",
+      "urgency": "error"
+    },
+    {
+      "event_id": "evt_pair_13",
+      "expires_at_unix": 1766003600,
+      "id": "pair:13:info:done",
+      "kind": "info",
+      "title": "Pair 13: info/done",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_pair_14",
+      "expires_at_unix": 1766003600,
+      "id": "pair:14:info:attention",
+      "kind": "info",
+      "title": "Pair 14: info/attention",
+      "urgency": "attention"
+    },
+    {
+      "event_id": "evt_pair_15",
+      "expires_at_unix": 1766003600,
+      "id": "pair:15:info:error",
+      "kind": "info",
+      "title": "Pair 15: info/error",
+      "urgency": "error"
+    }
+  ],
+  "schema": "bellhop.external.v1",
+  "source": "pair_probe"
+}
