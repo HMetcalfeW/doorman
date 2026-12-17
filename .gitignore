@@ -1,0 +1,14 @@
+# Binaries and build output
+/doorman
+/bin/
+*.test
+*.out
+coverage.txt
+
+# Local editor and OS files
+.DS_Store
+.idea/
+.vscode/
+
+# Local workstream queue (never committed)
+.workstreams/
