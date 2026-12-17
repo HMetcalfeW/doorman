@@ -1,0 +1,5 @@
+{
+  "kind": "ping",
+  "schema": "bellhop.external.v2",
+  "source": "gh_watch"
+}

@@ -1,0 +1,44 @@
+{
+  "data": {
+    "rateLimit": {
+      "cost": 1,
+      "remaining": 4414,
+      "resetAt": "2026-12-17T18:20:21Z"
+    },
+    "repository": {
+      "fullDatabaseId": "100000001",
+      "nameWithOwner": "owner/repo",
+      "pullRequest": {
+        "state": "MERGED",
+        "isDraft": false,
+        "baseRefName": "main",
+        "baseRefOid": "3333333333333333333333333333333333333333",
+        "headRefOid": "4444444444444444444444444444444444444444",
+        "mergeable": "UNKNOWN",
+        "mergeStateStatus": "UNKNOWN",
+        "reviewDecision": null,
+        "mergeCommit": {
+          "oid": "5555555555555555555555555555555555555555"
+        },
+        "potentialMergeCommit": null,
+        "baseRef": {
+          "branchProtectionRule": {
+            "requiresStatusChecks": false,
+            "requiredStatusChecks": [],
+            "requiredStatusCheckContexts": []
+          },
+          "rules": {
+            "nodes": [
+              {
+                "type": "PULL_REQUEST",
+                "parameters": {
+                  "__typename": "PullRequestParameters"
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

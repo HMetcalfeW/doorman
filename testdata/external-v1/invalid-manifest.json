@@ -1,0 +1,185 @@
+{
+  "cases": [
+    {
+      "expected_error": "invalid_expiry",
+      "file": "invalid-expiry-negative.json"
+    },
+    {
+      "expected_error": "invalid_expiry",
+      "file": "invalid-expiry-too-far.json"
+    },
+    {
+      "expected_error": "invalid_expiry",
+      "file": "invalid-expiry-zero.json"
+    },
+    {
+      "expected_error": "invalid_pair",
+      "file": "invalid-pair-closed-error.json"
+    },
+    {
+      "expected_error": "invalid_pair",
+      "file": "invalid-pair-ready-done.json"
+    },
+    {
+      "expected_error": "invalid_pair",
+      "file": "invalid-pair-unknown-kind.json"
+    },
+    {
+      "expected_error": "invalid_pair",
+      "file": "invalid-pair-unknown-urgency.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-c1-escape-only-title.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-detail-null.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-duplicate-notice-id.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-empty-post-filter-title.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-expiry-bool.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-expiry-float.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-kind.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-long-detail.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-long-title.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-reconcile-int.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-root-array.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-source.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-too-many-notices.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-version.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-worktree-control.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-worktree-relative.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-worktree-too-long.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-worktree-u2028.json"
+    },
+    {
+      "expected_error": "invalid_schema",
+      "file": "invalid-schema-worktree-u2029.json"
+    },
+    {
+      "expected_error": "invalid_url",
+      "file": "invalid-url-fragment.json"
+    },
+    {
+      "expected_error": "invalid_url",
+      "file": "invalid-url-host.json"
+    },
+    {
+      "expected_error": "invalid_url",
+      "file": "invalid-url-path.json"
+    },
+    {
+      "expected_error": "invalid_url",
+      "file": "invalid-url-port.json"
+    },
+    {
+      "expected_error": "invalid_url",
+      "file": "invalid-url-query.json"
+    },
+    {
+      "expected_error": "invalid_url",
+      "file": "invalid-url-userinfo.json"
+    },
+    {
+      "expected_error": "malformed_json",
+      "file": "malformed-bom.bin"
+    },
+    {
+      "expected_error": "malformed_json",
+      "file": "malformed-duplicate-escaped-key.json"
+    },
+    {
+      "expected_error": "malformed_json",
+      "file": "malformed-duplicate-notice-key.json"
+    },
+    {
+      "expected_error": "malformed_json",
+      "file": "malformed-duplicate-top-key.json"
+    },
+    {
+      "expected_error": "malformed_json",
+      "file": "malformed-lone-surrogate.json"
+    },
+    {
+      "expected_error": "malformed_json",
+      "file": "malformed-syntax.json"
+    },
+    {
+      "expected_error": "malformed_json",
+      "file": "malformed-trailing-bytes.json"
+    },
+    {
+      "expected_error": "malformed_json",
+      "file": "malformed-utf8.bin"
+    },
+    {
+      "expected_error": "oversize",
+      "file": "oversize.json"
+    },
+    {
+      "expected_error": "unknown_field",
+      "file": "unknown-canonically-equivalent-keys.json"
+    },
+    {
+      "expected_error": "unknown_field",
+      "file": "unknown-notice-field.json"
+    },
+    {
+      "expected_error": "unknown_field",
+      "file": "unknown-ping-notices.json"
+    },
+    {
+      "expected_error": "unknown_field",
+      "file": "unknown-top-field.json"
+    }
+  ],
+  "effective_now_unix": 1766000000
+}

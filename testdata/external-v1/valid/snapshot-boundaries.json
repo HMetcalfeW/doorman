@@ -1,0 +1,111 @@
+{
+  "kind": "snapshot",
+  "notices": [
+    {
+      "detail": "",
+      "event_id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "expires_at_unix": 1766086400,
+      "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "kind": "ready_to_merge",
+      "reconcile": true,
+      "title": "X",
+      "urgency": "attention",
+      "url": "https://github.com/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/pull/999999999999999999",
+      "worktree": "/wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww"
+    },
+    {
+      "detail": "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD",
+      "event_id": "evt_boundary_2",
+      "expires_at_unix": 1,
+      "id": "boundary:2",
+      "kind": "review_passed",
+      "reconcile": false,
+      "title": "TTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT",
+      "urgency": "done",
+      "url": "",
+      "worktree": "/"
+    },
+    {
+      "event_id": "evt_boundary_3",
+      "expires_at_unix": 1766000000,
+      "id": "boundary:3",
+      "kind": "info",
+      "title": "確認 café PR",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_boundary_4",
+      "expires_at_unix": 1766000000,
+      "id": "boundary:4",
+      "kind": "info",
+      "title": "Boundary notice 4",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_boundary_5",
+      "expires_at_unix": 1766000000,
+      "id": "boundary:5",
+      "kind": "info",
+      "title": "Boundary notice 5",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_boundary_6",
+      "expires_at_unix": 1766000000,
+      "id": "boundary:6",
+      "kind": "info",
+      "title": "Boundary notice 6",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_boundary_7",
+      "expires_at_unix": 1766000000,
+      "id": "boundary:7",
+      "kind": "info",
+      "title": "Boundary notice 7",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_boundary_8",
+      "expires_at_unix": 1766000000,
+      "id": "boundary:8",
+      "kind": "info",
+      "title": "Boundary notice 8",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_boundary_9",
+      "expires_at_unix": 1766000000,
+      "id": "boundary:9",
+      "kind": "info",
+      "title": "Boundary notice 9",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_boundary_10",
+      "expires_at_unix": 1766000000,
+      "id": "boundary:10",
+      "kind": "info",
+      "title": "Boundary notice 10",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_boundary_11",
+      "expires_at_unix": 1766000000,
+      "id": "boundary:11",
+      "kind": "info",
+      "title": "Boundary notice 11",
+      "urgency": "done"
+    },
+    {
+      "event_id": "evt_boundary_12",
+      "expires_at_unix": 1766000000,
+      "id": "boundary:12",
+      "kind": "info",
+      "title": "Boundary notice 12",
+      "urgency": "done"
+    }
+  ],
+  "schema": "bellhop.external.v1",
+  "source": "source_0123456789-abcdef"
+}

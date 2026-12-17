@@ -1,0 +1,181 @@
+{
+  "data": {
+    "rateLimit": {
+      "cost": 1,
+      "remaining": 4912,
+      "resetAt": "2026-12-17T18:59:33Z"
+    },
+    "repository": {
+      "fullDatabaseId": "100000001",
+      "nameWithOwner": "owner/repo",
+      "isArchived": false,
+      "viewerPermission": "ADMIN",
+      "headObj": {
+        "__typename": "Commit",
+        "oid": "1111111111111111111111111111111111111111",
+        "committedDate": "2026-12-17T17:56:27Z",
+        "checkSuites": {
+          "nodes": [
+            {
+              "id": "CS_synthetic_0001",
+              "status": "COMPLETED",
+              "conclusion": "SUCCESS",
+              "createdAt": "2026-12-17T17:59:38Z",
+              "updatedAt": "2026-12-17T18:00:23Z",
+              "app": {
+                "slug": "github-actions",
+                "databaseId": 15368
+              },
+              "workflowRun": {
+                "id": "WFR_synthetic_0001",
+                "runNumber": 64,
+                "runAttempt": 1,
+                "event": "pull_request",
+                "workflow": {
+                  "databaseId": 100001,
+                  "name": "Lint",
+                  "resourcePath": "/owner/repo/actions/workflows/lint.yml"
+                }
+              }
+            },
+            {
+              "id": "CS_synthetic_0002",
+              "status": "IN_PROGRESS",
+              "conclusion": null,
+              "createdAt": "2026-12-17T17:59:38Z",
+              "updatedAt": "2026-12-17T18:01:10Z",
+              "app": {
+                "slug": "github-actions",
+                "databaseId": 15368
+              },
+              "workflowRun": {
+                "id": "WFR_synthetic_0002",
+                "runNumber": 351,
+                "runAttempt": 1,
+                "event": "pull_request",
+                "workflow": {
+                  "databaseId": 100002,
+                  "name": "Tests",
+                  "resourcePath": "/owner/repo/actions/workflows/tests.yml"
+                }
+              }
+            }
+          ]
+        },
+        "statusCheckRollup": {
+          "state": "PENDING",
+          "contexts": {
+            "nodes": [
+              {
+                "__typename": "CheckRun",
+                "id": "CR_synthetic_0001",
+                "name": "Unit tests",
+                "status": "IN_PROGRESS",
+                "conclusion": null,
+                "startedAt": "2026-12-17T17:59:50Z",
+                "completedAt": null,
+                "isRequired": false,
+                "checkSuite": {
+                  "id": "CS_synthetic_0002",
+                  "status": "IN_PROGRESS",
+                  "conclusion": null,
+                  "app": {
+                    "slug": "github-actions",
+                    "databaseId": 15368
+                  },
+                  "workflowRun": {
+                    "id": "WFR_synthetic_0002",
+                    "runNumber": 351,
+                    "runAttempt": 1,
+                    "event": "pull_request",
+                    "workflow": {
+                      "databaseId": 100002,
+                      "name": "Tests"
+                    }
+                  }
+                }
+              },
+              {
+                "__typename": "CheckRun",
+                "id": "CR_synthetic_0002",
+                "name": "Static checks",
+                "status": "COMPLETED",
+                "conclusion": "SUCCESS",
+                "startedAt": "2026-12-17T17:59:45Z",
+                "completedAt": "2026-12-17T18:00:22Z",
+                "isRequired": false,
+                "checkSuite": {
+                  "id": "CS_synthetic_0001",
+                  "status": "COMPLETED",
+                  "conclusion": "SUCCESS",
+                  "app": {
+                    "slug": "github-actions",
+                    "databaseId": 15368
+                  },
+                  "workflowRun": {
+                    "id": "WFR_synthetic_0001",
+                    "runNumber": 64,
+                    "runAttempt": 1,
+                    "event": "pull_request",
+                    "workflow": {
+                      "databaseId": 100001,
+                      "name": "Lint"
+                    }
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "pullRequest": {
+        "state": "OPEN",
+        "isDraft": false,
+        "updatedAt": "2026-12-17T18:01:12Z",
+        "baseRefName": "main",
+        "baseRefOid": "2222222222222222222222222222222222222222",
+        "headRefOid": "1111111111111111111111111111111111111111",
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "UNSTABLE",
+        "reviewDecision": null,
+        "mergeCommit": null,
+        "isInMergeQueue": false,
+        "mergeQueueEntry": null,
+        "autoMergeRequest": null,
+        "author": {
+          "__typename": "User",
+          "login": "octocat",
+          "databaseId": 1001
+        },
+        "potentialMergeCommit": {
+          "oid": "6666666666666666666666666666666666666666",
+          "checkSuites": {
+            "nodes": []
+          },
+          "statusCheckRollup": null
+        },
+        "baseRef": {
+          "branchProtectionRule": {
+            "requiresStatusChecks": false,
+            "requiredStatusChecks": [],
+            "requiredStatusCheckContexts": []
+          },
+          "rules": {
+            "pageInfo": {
+              "hasNextPage": false,
+              "endCursor": "MQ"
+            },
+            "nodes": [
+              {
+                "type": "PULL_REQUEST",
+                "parameters": {
+                  "__typename": "PullRequestParameters"
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}

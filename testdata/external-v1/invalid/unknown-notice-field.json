@@ -1,0 +1,20 @@
+{
+  "kind": "snapshot",
+  "notices": [
+    {
+      "detail": "All required checks passed",
+      "event_id": "evt_001",
+      "expires_at_unix": 1766003600,
+      "id": "gh:owner/repo#42",
+      "kind": "ready_to_merge",
+      "reconcile": false,
+      "title": "PR #42 ready to merge",
+      "unexpected": "value",
+      "urgency": "attention",
+      "url": "https://github.com/owner/repo/pull/42",
+      "worktree": "/work/app"
+    }
+  ],
+  "schema": "bellhop.external.v1",
+  "source": "gh_watch"
+}

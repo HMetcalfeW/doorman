@@ -1,0 +1,15 @@
+{
+  "acks": "valid/acks.json",
+  "effective_now_unix": 1766000000,
+  "invalid_manifest": "invalid-manifest.json",
+  "schema": "bellhop.external.v1",
+  "valid_frames": [
+    "valid/ping.json",
+    "valid/snapshot-empty.json",
+    "valid/snapshot-full.json",
+    "valid/snapshot-all-pairs-1.json",
+    "valid/snapshot-all-pairs-2.json",
+    "valid/snapshot-boundaries.json",
+    "valid/snapshot-max-frame-bytes.json"
+  ]
+}
