@@ -50,5 +50,8 @@ jobs:
       - name: Fuzz sanitizer
         run: go test -fuzz=FuzzSanitizer -fuzztime=5s ./internal/externalwire
 
+      - name: Fuzz score block regex
+        run: go test -fuzz=FuzzScoreBlockRegex -fuzztime=5s ./internal/eval
+
       - name: Verify external-v1 corpus checksums
         run: (cd testdata/external-v1 && shasum -a 256 -c SHA256SUMS)
