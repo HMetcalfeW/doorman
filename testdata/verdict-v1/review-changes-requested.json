@@ -1,0 +1,85 @@
+{
+  "schema": "doorman.verdict.v1",
+  "phase": "review",
+  "merge_readiness_unchecked_in_review_phase": true,
+  "grading_external": true,
+  "point_in_time": false,
+  "grace_settled": false,
+  "head_source": "pinned_flag",
+  "host": "github.com",
+  "repo_id": 987654321,
+  "repo": "owner/repo",
+  "pr": 42,
+  "url": "https://github.com/owner/repo/pull/42",
+  "expected_base": "main",
+  "base_ref": "main",
+  "base_oid": "0123456789abcdef0123456789abcdef01234567",
+  "expected_head": "418b132d1615f29eb6a0815a33bafee212fccbe5",
+  "observed_head": "418b132d1615f29eb6a0815a33bafee212fccbe5",
+  "merge_commit_oid": null,
+  "potential_merge_oid": "fedcba9876543210fedcba9876543210fedcba98",
+  "authoritative_checks_commit": "head",
+  "policy_digest": "sha256:c94dc22b8cb94a8cf71c45c28fb9970f50f11488943b61025d5d86e04bd9112c",
+  "active_overrides": [],
+  "outcome": "changes_requested",
+  "semantic_state": "changes_requested",
+  "canonical_reason_key": "changes_requested",
+  "blocked_by": [
+    "reviewer:review-bot:score_78_below_85",
+    "unresolved_threads:2"
+  ],
+  "merge_state": "DRAFT",
+  "mergeable": "MERGEABLE",
+  "review_decision": "REVIEW_REQUIRED",
+  "is_draft": true,
+  "is_in_merge_queue": false,
+  "auto_merge_enabled": false,
+  "required_inventory_source": "github_rulesets_and_protection",
+  "checks": {
+    "complete": true,
+    "passed": 1,
+    "failed": 0,
+    "pending": 0,
+    "missing_required": [],
+    "failures": []
+  },
+  "reviewers": [
+    {
+      "name": "review-bot",
+      "actor_type": "Bot",
+      "database_id": 12345678,
+      "login": "review-bot",
+      "status": "below_threshold",
+      "bound_by": "score_block_regex",
+      "score": 78,
+      "min_score": 85
+    }
+  ],
+  "unresolved_threads": {
+    "total": 2,
+    "outdated": 0,
+    "items": [
+      {
+        "thread_id": "PRRT_abc",
+        "path": "pkg/service/policy.go",
+        "line": 93,
+        "author": "review-bot",
+        "author_type": "Bot",
+        "author_database_id": 12345678,
+        "author_association": "NONE"
+      },
+      {
+        "thread_id": "PRRT_def",
+        "path": "pkg/service/policy.go",
+        "line": 128,
+        "author": "review-bot",
+        "author_type": "Bot",
+        "author_database_id": 12345678,
+        "author_association": "NONE"
+      }
+    ]
+  },
+  "advisory_signal": false,
+  "observed_at": "2026-12-17T05:30:00Z",
+  "waited_seconds": 94
+}
