@@ -20,6 +20,7 @@ import (
 	"github.com/HMetcalfeW/doorman/internal/ghexec"
 	"github.com/HMetcalfeW/doorman/internal/gitcache"
 	"github.com/HMetcalfeW/doorman/internal/github"
+	"github.com/HMetcalfeW/doorman/internal/launchd"
 	"github.com/HMetcalfeW/doorman/internal/sweep"
 )
 
@@ -85,6 +86,9 @@ type Dependencies struct {
 	SocketPinger    func(ctx context.Context, socketPath string) error
 	ExternalSender  sweep.ExternalSender
 	GHStats         func() ghexec.Stats
+	LaunchdRunner   launchd.Runner
+	ExecPath        func() (string, error)
+	UID             func() int
 }
 
 // DefaultDependencies returns production dependencies backed by os.UserHomeDir,
@@ -126,6 +130,9 @@ func DefaultDependencies(version string) Dependencies {
 		},
 		SocketPinger:   PingBellhopExternalSocket,
 		ExternalSender: sweep.NewSocketSender(),
+		LaunchdRunner:  launchd.ExecRunner{},
+		ExecPath:       os.Executable,
+		UID:            os.Getuid,
 	}
 }
 
@@ -160,6 +167,15 @@ func (d Dependencies) withDefaults() Dependencies {
 	}
 	if d.ExternalSender == nil {
 		d.ExternalSender = def.ExternalSender
+	}
+	if d.LaunchdRunner == nil {
+		d.LaunchdRunner = def.LaunchdRunner
+	}
+	if d.ExecPath == nil {
+		d.ExecPath = def.ExecPath
+	}
+	if d.UID == nil {
+		d.UID = def.UID
 	}
 	return d
 }
@@ -221,7 +237,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  status    Evaluate a pull request once and emit a body-free verdict JSON")
 	fmt.Fprintln(w, "  wait      Wait quietly for a pinned PR head to settle or hit a terminal state")
 	fmt.Fprintln(w, "  track     Manage persistent tracked pull requests (add, remove, list)")
-	fmt.Fprintln(w, "  sweep     Run or inspect the background batched PR sweep daemon (run, status)")
+	fmt.Fprintln(w, "  sweep     Run, inspect, or manage the background PR sweep daemon (run, status, install, uninstall)")
 	fmt.Fprintln(w, "  doctor    Verify gh binary, config, auth provenance, GraphQL, and Bellhop socket")
 	fmt.Fprintln(w, "  version   Print the doorman version")
 	fmt.Fprintln(w, "  help      Show this usage message")

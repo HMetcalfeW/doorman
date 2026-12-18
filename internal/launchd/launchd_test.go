@@ -1,0 +1,886 @@
+package launchd
+
+import (
+	"bytes"
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+	"unicode/utf8"
+)
+
+type fakeExitErr struct {
+	code int
+	msg  string
+}
+
+func (e fakeExitErr) Error() string { return e.msg }
+func (e fakeExitErr) ExitCode() int { return e.code }
+
+type recordedCall struct {
+	args []string
+}
+
+type fakeRunner struct {
+	calls []recordedCall
+	runFn func(ctx context.Context, args ...string) (string, string, error)
+}
+
+func (r *fakeRunner) Run(ctx context.Context, args ...string) (string, string, error) {
+	cp := append([]string(nil), args...)
+	r.calls = append(r.calls, recordedCall{args: cp})
+	if r.runFn != nil {
+		return r.runFn(ctx, args...)
+	}
+	return "", "", nil
+}
+
+func makeFakeExecutable(t *testing.T, dir, name string) string {
+	t.Helper()
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+	return p
+}
+
+// parsePlistDict parses a flat/nested Apple plist <dict> into a Go map for test assertions.
+func parsePlistDict(t *testing.T, data []byte) map[string]any {
+	t.Helper()
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			t.Fatalf("invalid XML before <dict>: %v", err)
+		}
+		if se, ok := tok.(xml.StartElement); ok && se.Name.Local == "dict" {
+			return decodePlistDict(t, dec)
+		}
+	}
+}
+
+func decodePlistDict(t *testing.T, dec *xml.Decoder) map[string]any {
+	t.Helper()
+	out := make(map[string]any)
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			t.Fatalf("unexpected XML error in <dict>: %v", err)
+		}
+		switch el := tok.(type) {
+		case xml.EndElement:
+			if el.Name.Local == "dict" {
+				return out
+			}
+		case xml.StartElement:
+			if el.Name.Local != "key" {
+				t.Fatalf("expected <key> inside <dict>, got <%s>", el.Name.Local)
+			}
+			var key string
+			if err := dec.DecodeElement(&key, &el); err != nil {
+				t.Fatalf("decode <key>: %v", err)
+			}
+			out[key] = decodePlistValue(t, dec)
+		}
+	}
+}
+
+func decodePlistValue(t *testing.T, dec *xml.Decoder) any {
+	t.Helper()
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			t.Fatalf("unexpected XML error reading plist value: %v", err)
+		}
+		se, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch se.Name.Local {
+		case "string":
+			var s string
+			if err := dec.DecodeElement(&s, &se); err != nil {
+				t.Fatalf("decode <string>: %v", err)
+			}
+			return s
+		case "integer":
+			var n int
+			if err := dec.DecodeElement(&n, &se); err != nil {
+				t.Fatalf("decode <integer>: %v", err)
+			}
+			return n
+		case "true":
+			if err := dec.Skip(); err != nil {
+				t.Fatalf("skip <true/>: %v", err)
+			}
+			return true
+		case "false":
+			if err := dec.Skip(); err != nil {
+				t.Fatalf("skip <false/>: %v", err)
+			}
+			return false
+		case "dict":
+			return decodePlistDict(t, dec)
+		case "array":
+			var arr []any
+			for {
+				innerTok, err := dec.Token()
+				if err != nil {
+					t.Fatalf("unexpected XML error in <array>: %v", err)
+				}
+				switch iel := innerTok.(type) {
+				case xml.EndElement:
+					if iel.Name.Local == "array" {
+						return arr
+					}
+				case xml.StartElement:
+					if iel.Name.Local != "string" {
+						t.Fatalf("unexpected array element <%s>", iel.Name.Local)
+					}
+					var s string
+					if err := dec.DecodeElement(&s, &iel); err != nil {
+						t.Fatalf("decode array <string>: %v", err)
+					}
+					arr = append(arr, s)
+				}
+			}
+		default:
+			t.Fatalf("unexpected plist tag <%s>", se.Name.Local)
+		}
+	}
+}
+
+func TestPaths(t *testing.T) {
+	t.Parallel()
+
+	p, err := Paths("/tmp/dm-home")
+	if err != nil {
+		t.Fatalf("Paths: %v", err)
+	}
+	if p.PlistPath != "/tmp/dm-home/Library/LaunchAgents/dev.doorman.sweep.plist" {
+		t.Errorf("PlistPath = %q", p.PlistPath)
+	}
+	if p.LogDir != "/tmp/dm-home/Library/Logs/doorman" {
+		t.Errorf("LogDir = %q", p.LogDir)
+	}
+	if p.LogPath != "/tmp/dm-home/Library/Logs/doorman/sweep.log" {
+		t.Errorf("LogPath = %q", p.LogPath)
+	}
+	if p.StderrLogPath != "/tmp/dm-home/Library/Logs/doorman/sweep.log.stderr" {
+		t.Errorf("StderrLogPath = %q", p.StderrLogPath)
+	}
+
+	for _, bad := range []string{"", "relative/home", "/tmp/bad\x00home", "/tmp/bad\nhome"} {
+		if _, err := Paths(bad); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("Paths(%q): got %v, want ErrInvalidConfig", bad, err)
+		}
+	}
+}
+
+func TestRenderPlistValidityEscapingAndValidation(t *testing.T) {
+	t.Parallel()
+
+	t.Run("valid XML with XML-special characters escaped and zero secrets", func(t *testing.T) {
+		t.Parallel()
+		binPath := "/opt/tools/a&b/<doorman>/bin"
+		logPath := "/tmp/h&m/Library/Logs/doorman/sweep<1>.log"
+		homeDir := "/tmp/h&m/<home>"
+
+		raw, err := RenderPlist(PlistConfig{
+			BinaryPath: binPath,
+			Interval:   60 * time.Second,
+			LogPath:    logPath,
+			HomeDir:    homeDir,
+		})
+		if err != nil {
+			t.Fatalf("RenderPlist: %v", err)
+		}
+
+		// Verify raw bytes contain escaped entities and no secret variable names.
+		rawStr := string(raw)
+		if !strings.Contains(rawStr, "&amp;") || !strings.Contains(rawStr, "&lt;") || !strings.Contains(rawStr, "&gt;") {
+			t.Fatalf("expected XML entities in rendered plist: %s", rawStr)
+		}
+		if strings.Contains(rawStr, "GH_TOKEN") || strings.Contains(rawStr, "GITHUB_TOKEN") {
+			t.Fatalf("plist must never reference token env vars: %s", rawStr)
+		}
+
+		// Parse full XML stream cleanly to EOF.
+		dec := xml.NewDecoder(bytes.NewReader(raw))
+		for {
+			_, err := dec.Token()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				t.Fatalf("XML parse error: %v", err)
+			}
+		}
+
+		dict := parsePlistDict(t, raw)
+		if dict["Label"] != Label {
+			t.Errorf("Label = %v, want %q", dict["Label"], Label)
+		}
+		wantArgs := []any{binPath, "sweep", "run", "--interval", "60s", "--log-file", logPath}
+		if !reflect.DeepEqual(dict["ProgramArguments"], wantArgs) {
+			t.Errorf("ProgramArguments = %#v, want %#v", dict["ProgramArguments"], wantArgs)
+		}
+		keepAlive, ok := dict["KeepAlive"].(map[string]any)
+		if !ok || keepAlive["SuccessfulExit"] != false {
+			t.Errorf("KeepAlive = %#v, want SuccessfulExit=false", dict["KeepAlive"])
+		}
+		if dict["RunAtLoad"] != true {
+			t.Errorf("RunAtLoad = %v, want true", dict["RunAtLoad"])
+		}
+		if dict["ThrottleInterval"] != DefaultThrottleInterval {
+			t.Errorf("ThrottleInterval = %v, want %d", dict["ThrottleInterval"], DefaultThrottleInterval)
+		}
+		if dict["ProcessType"] != "Background" {
+			t.Errorf("ProcessType = %v, want Background", dict["ProcessType"])
+		}
+		if dict["StandardErrorPath"] != logPath+".stderr" {
+			t.Errorf("StandardErrorPath = %v, want %q", dict["StandardErrorPath"], logPath+".stderr")
+		}
+		envVars, ok := dict["EnvironmentVariables"].(map[string]any)
+		if !ok || len(envVars) != 2 || envVars["HOME"] != homeDir || envVars["PATH"] != plistPathEnv {
+			t.Errorf("EnvironmentVariables = %#v, want HOME+PATH only", dict["EnvironmentVariables"])
+		}
+	})
+
+	t.Run("custom throttle and fractional interval", func(t *testing.T) {
+		t.Parallel()
+		raw, err := RenderPlist(PlistConfig{
+			BinaryPath:       "/usr/local/bin/doorman",
+			Interval:         45*time.Second + 500*time.Millisecond,
+			LogPath:          "/tmp/logs/sweep.log",
+			HomeDir:          "/tmp/home",
+			ThrottleInterval: 45,
+		})
+		if err != nil {
+			t.Fatalf("RenderPlist: %v", err)
+		}
+		dict := parsePlistDict(t, raw)
+		if dict["ThrottleInterval"] != 45 {
+			t.Errorf("ThrottleInterval = %v, want 45", dict["ThrottleInterval"])
+		}
+		args := dict["ProgramArguments"].([]any)
+		if args[4] != "45.5s" {
+			t.Errorf("interval arg = %v, want 45.5s", args[4])
+		}
+	})
+
+	t.Run("rejects invalid plist configs", func(t *testing.T) {
+		t.Parallel()
+		base := PlistConfig{
+			BinaryPath: "/usr/local/bin/doorman",
+			Interval:   60 * time.Second,
+			LogPath:    "/tmp/logs/sweep.log",
+			HomeDir:    "/tmp/home",
+		}
+		cases := []struct {
+			name string
+			mut  func(*PlistConfig)
+		}{
+			{"invalid label", func(c *PlistConfig) { c.Label = "bad label!" }},
+			{"empty binary", func(c *PlistConfig) { c.BinaryPath = "" }},
+			{"relative binary", func(c *PlistConfig) { c.BinaryPath = "bin/doorman" }},
+			{"nul binary", func(c *PlistConfig) { c.BinaryPath = "/bin/a\x00b" }},
+			{"interval too small", func(c *PlistConfig) { c.Interval = 29 * time.Second }},
+			{"interval too large", func(c *PlistConfig) { c.Interval = 3601 * time.Second }},
+			{"relative log", func(c *PlistConfig) { c.LogPath = "logs/sweep.log" }},
+			{"relative home", func(c *PlistConfig) { c.HomeDir = "home" }},
+			{"negative throttle", func(c *PlistConfig) { c.ThrottleInterval = -1 }},
+		}
+		for _, tc := range cases {
+			cfg := base
+			tc.mut(&cfg)
+			if _, err := RenderPlist(cfg); !errors.Is(err, ErrInvalidConfig) {
+				t.Errorf("%s: got %v, want ErrInvalidConfig", tc.name, err)
+			}
+		}
+	})
+}
+
+func TestExecRunnerAllowlistEnvAndTimeout(t *testing.T) {
+	// Not parallel because t.Setenv mutates process env to verify isolation.
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatalf("mkdir home: %v", err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("GH_TOKEN", "ghp_should_never_leak")
+	t.Setenv("DOORMAN_TEST_LEAK", "secret-value")
+
+	fakeBin := filepath.Join(dir, "fake-launchctl")
+	script := "#!/bin/sh\n" +
+		"if [ \"$1\" = \"sleep\" ]; then exec sleep 5; fi\n" +
+		"echo \"ARGS:$*\"\n" +
+		"env\n" +
+		"echo \"err-line\" >&2\n"
+	if err := os.WriteFile(fakeBin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake launchctl: %v", err)
+	}
+
+	// Default HomeDir (os.UserHomeDir) and default Timeout.
+	runner := ExecRunner{BinaryPath: fakeBin}
+	stdout, stderr, err := runner.Run(context.Background(), "print", "gui/501")
+	if err != nil {
+		t.Fatalf("ExecRunner.Run: %v (stderr=%q)", err, stderr)
+	}
+	if !strings.Contains(stdout, "ARGS:print gui/501") {
+		t.Errorf("missing args in stdout: %q", stdout)
+	}
+	if !strings.Contains(stdout, "HOME="+home) {
+		t.Errorf("missing HOME in stdout: %q", stdout)
+	}
+	if !strings.Contains(stdout, "PATH="+launchctlPathEnv) {
+		t.Errorf("missing strict PATH in stdout: %q", stdout)
+	}
+	if !strings.Contains(stdout, "NO_COLOR=1") {
+		t.Errorf("missing NO_COLOR=1 in stdout: %q", stdout)
+	}
+	if strings.Contains(stdout, "GH_TOKEN") || strings.Contains(stdout, "DOORMAN_TEST_LEAK") {
+		t.Fatalf("leaked ambient env vars into launchctl: %q", stdout)
+	}
+	if strings.TrimSpace(stderr) != "err-line" {
+		t.Errorf("stderr = %q, want err-line", stderr)
+	}
+
+	// Verify default BinaryPath path with already-canceled context never launches launchctl.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := (ExecRunner{HomeDir: home}).Run(canceledCtx, "print"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled default runner: got %v, want context.Canceled", err)
+	}
+
+	// Verify bounded timeout kills hung child AND non-exec background grandchild holding stdout open.
+	pidFile := filepath.Join(dir, "grandchild.pid")
+	subshellBin := filepath.Join(dir, "fake-subshell")
+	subshellScript := fmt.Sprintf("#!/bin/sh\n"+
+		"(sleep 10) &\n"+
+		"gpid=$!\n"+
+		"echo \"$gpid\" > %q\n"+
+		"echo \"started\"\n"+
+		"wait\n", pidFile)
+	if err := os.WriteFile(subshellBin, []byte(subshellScript), 0o755); err != nil {
+		t.Fatalf("write fake subshell: %v", err)
+	}
+	shortRunner := ExecRunner{
+		BinaryPath: subshellBin,
+		HomeDir:    home,
+		Timeout:    150 * time.Millisecond,
+	}
+	start := time.Now()
+	if _, _, err := shortRunner.Run(context.Background(), "sleep"); err == nil {
+		t.Fatal("expected timeout error from slow fake launchctl")
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("timeout took %s, expected fast process-group teardown", elapsed)
+	}
+	if rawPID, err := os.ReadFile(pidFile); err == nil {
+		if gpid, parseErr := strconv.Atoi(strings.TrimSpace(string(rawPID))); parseErr == nil && gpid > 0 {
+			// Verify grandchild in killed process group is gone (reaping may take a few ms).
+			deadline := time.Now().Add(500 * time.Millisecond)
+			for time.Now().Before(deadline) {
+				if err := syscall.Kill(gpid, 0); errors.Is(err, syscall.ESRCH) {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err := syscall.Kill(gpid, 0); !errors.Is(err, syscall.ESRCH) {
+				_ = syscall.Kill(gpid, syscall.SIGKILL)
+				t.Fatalf("grandchild pid %d survived process-group teardown (kill(0) err=%v)", gpid, err)
+			}
+		}
+	}
+
+	// Reject invalid runner binary or home.
+	if _, _, err := (ExecRunner{BinaryPath: "relative/launchctl", HomeDir: home}).Run(context.Background()); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("relative binary: got %v, want ErrInvalidConfig", err)
+	}
+	if _, _, err := (ExecRunner{BinaryPath: fakeBin, HomeDir: "relative/home"}).Run(context.Background()); !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("relative home: got %v, want ErrInvalidConfig", err)
+	}
+}
+
+func TestInstallAndUninstallLifecycle(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fresh install, reinstall, and idempotent uninstall", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		binDir := t.TempDir()
+		realBin := makeFakeExecutable(t, binDir, "doorman")
+		symBin := filepath.Join(binDir, "doorman-link")
+		if err := os.Symlink(realBin, symBin); err != nil {
+			t.Fatalf("symlink binary: %v", err)
+		}
+
+		// Fresh install: bootout returns exit 3 ("No such process") which must be ignored.
+		runner := &fakeRunner{
+			runFn: func(_ context.Context, args ...string) (string, string, error) {
+				if len(args) > 0 && args[0] == "bootout" {
+					return "", "Boot-out failed: 3: No such process", fakeExitErr{code: 3, msg: "exit status 3"}
+				}
+				return "", "", nil
+			},
+		}
+
+		res, err := Install(context.Background(), InstallOptions{
+			HomeDir:    home,
+			BinaryPath: symBin,
+			Interval:   90 * time.Second,
+			UID:        501,
+			Runner:     runner,
+		})
+		if err != nil {
+			t.Fatalf("Install fresh: %v", err)
+		}
+		if !res.Installed || res.Label != Label || res.Domain != "gui/501" || res.Service != "gui/501/"+Label || res.IntervalSeconds != 90 {
+			t.Fatalf("unexpected InstallResult: %+v", res)
+		}
+
+		resolvedWant, _ := filepath.EvalSymlinks(realBin)
+		if res.BinaryPath != filepath.Clean(resolvedWant) {
+			t.Errorf("BinaryPath = %q, want %q", res.BinaryPath, resolvedWant)
+		}
+		if len(runner.calls) != 2 ||
+			!reflect.DeepEqual(runner.calls[0].args, []string{"bootout", "gui/501/dev.doorman.sweep"}) ||
+			!reflect.DeepEqual(runner.calls[1].args, []string{"bootstrap", "gui/501", res.PlistPath}) {
+			t.Fatalf("unexpected launchctl calls: %+v", runner.calls)
+		}
+
+		// Verify plist mode 0600 and log dir mode 0700.
+		plistInfo, err := os.Lstat(res.PlistPath)
+		if err != nil || plistInfo.Mode().Perm() != 0o600 {
+			t.Fatalf("plist stat: err=%v mode=%04o", err, plistInfo.Mode().Perm())
+		}
+		logDirInfo, err := os.Lstat(filepath.Dir(res.LogPath))
+		if err != nil || logDirInfo.Mode().Perm() != 0o700 {
+			t.Fatalf("logDir stat: err=%v mode=%04o", err, logDirInfo.Mode().Perm())
+		}
+
+		// Reinstall when job is already loaded (bootout exit 0) and default interval 60s.
+		runner2 := &fakeRunner{}
+		res2, err := Install(context.Background(), InstallOptions{
+			HomeDir:    home,
+			BinaryPath: realBin,
+			UID:        501,
+			Runner:     runner2,
+		})
+		if err != nil {
+			t.Fatalf("Install reinstall: %v", err)
+		}
+		if res2.IntervalSeconds != 60 {
+			t.Errorf("default IntervalSeconds = %d, want 60", res2.IntervalSeconds)
+		}
+
+		// Active uninstall: bootout succeeds and removes plist.
+		unRunner := &fakeRunner{}
+		uRes, err := Uninstall(context.Background(), UninstallOptions{
+			HomeDir: home,
+			UID:     501,
+			Runner:  unRunner,
+		})
+		if err != nil {
+			t.Fatalf("Uninstall active: %v", err)
+		}
+		if !uRes.Uninstalled || !uRes.Unloaded || !uRes.RemovedPlist {
+			t.Fatalf("unexpected UninstallResult: %+v", uRes)
+		}
+		if _, err := os.Lstat(res.PlistPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected plist removed, err=%v", err)
+		}
+
+		// Second uninstall is idempotent when job is not loaded (exit 113) and plist is absent.
+		unRunner2 := &fakeRunner{
+			runFn: func(_ context.Context, args ...string) (string, string, error) {
+				return "", "Could not find service \"dev.doorman.sweep\" in domain for user gui: 501", fakeExitErr{code: 113, msg: "exit status 113"}
+			},
+		}
+		uRes2, err := Uninstall(context.Background(), UninstallOptions{
+			HomeDir: home,
+			UID:     501,
+			Runner:  unRunner2,
+		})
+		if err != nil {
+			t.Fatalf("Uninstall idempotent: %v", err)
+		}
+		if !uRes2.Uninstalled || uRes2.Unloaded || uRes2.RemovedPlist {
+			t.Fatalf("expected unloaded=false removed_plist=false uninstalled=true, got %+v", uRes2)
+		}
+	})
+
+	t.Run("install and uninstall negative cases", func(t *testing.T) {
+		t.Parallel()
+		binDir := t.TempDir()
+		validBin := makeFakeExecutable(t, binDir, "doorman")
+		nonExecBin := filepath.Join(binDir, "nonexec")
+		if err := os.WriteFile(nonExecBin, []byte("data"), 0o644); err != nil {
+			t.Fatalf("write nonexec: %v", err)
+		}
+
+		// Fresh install: bootstrap failure fails closed and removes newly created plist (no orphan!).
+		home1 := t.TempDir()
+		p1, _ := Paths(home1)
+		failBootstrap := &fakeRunner{
+			runFn: func(_ context.Context, args ...string) (string, string, error) {
+				if args[0] == "bootout" {
+					return "", "not loaded", errors.New("not loaded")
+				}
+				return "", "\x1b[31mBootstrap failed: 5: Input/output error\x1b[0m", fakeExitErr{code: 5, msg: "exit status 5"}
+			},
+		}
+		_, err := Install(context.Background(), InstallOptions{
+			HomeDir:    home1,
+			BinaryPath: validBin,
+			UID:        501,
+			Runner:     failBootstrap,
+		})
+		if !errors.Is(err, ErrLaunchctlFailed) || strings.Contains(err.Error(), "\x1b") {
+			t.Fatalf("bootstrap failure: got %v, want sanitized ErrLaunchctlFailed", err)
+		}
+		if _, statErr := os.Lstat(p1.PlistPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("fresh install bootstrap failure must leave no orphaned plist, got err=%v", statErr)
+		}
+
+		// Fresh install: unexpected bootout failure leaves no plist on disk.
+		homeBootoutFail := t.TempDir()
+		pBF, _ := Paths(homeBootoutFail)
+		unexpectedBootout := &fakeRunner{
+			runFn: func(_ context.Context, _ ...string) (string, string, error) {
+				return "", "permission denied", fakeExitErr{code: 1, msg: "exit status 1"}
+			},
+		}
+		if _, err := Install(context.Background(), InstallOptions{
+			HomeDir:    homeBootoutFail,
+			BinaryPath: validBin,
+			UID:        501,
+			Runner:     unexpectedBootout,
+		}); !errors.Is(err, ErrLaunchctlFailed) {
+			t.Fatalf("unexpected bootout in Install: got %v, want ErrLaunchctlFailed", err)
+		}
+		if _, statErr := os.Lstat(pBF.PlistPath); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("fresh install bootout failure must not write plist, got err=%v", statErr)
+		}
+
+		// Reinstall: failed bootstrap preserves pre-existing plist on disk.
+		homeReinstFail := t.TempDir()
+		pRF, _ := Paths(homeReinstFail)
+		if _, err := Install(context.Background(), InstallOptions{
+			HomeDir:    homeReinstFail,
+			BinaryPath: validBin,
+			UID:        501,
+			Runner:     &fakeRunner{},
+		}); err != nil {
+			t.Fatalf("initial install for reinstall test: %v", err)
+		}
+		if _, err := Install(context.Background(), InstallOptions{
+			HomeDir:    homeReinstFail,
+			BinaryPath: validBin,
+			UID:        501,
+			Runner:     failBootstrap,
+		}); !errors.Is(err, ErrLaunchctlFailed) {
+			t.Fatalf("reinstall bootstrap failure: got %v, want ErrLaunchctlFailed", err)
+		}
+		if _, statErr := os.Lstat(pRF.PlistPath); statErr != nil {
+			t.Fatalf("failed reinstall must preserve pre-existing plist, got err=%v", statErr)
+		}
+
+		// Unexpected bootout error fails closed in Uninstall.
+		if _, err := Uninstall(context.Background(), UninstallOptions{
+			HomeDir: home1,
+			UID:     501,
+			Runner:  unexpectedBootout,
+		}); !errors.Is(err, ErrLaunchctlFailed) {
+			t.Fatalf("unexpected bootout in Uninstall: got %v, want ErrLaunchctlFailed", err)
+		}
+
+		// Non-3/113 errnos sharing prefix "3" (35, 36) MUST fail closed on Install and Uninstall.
+		for _, tc := range []struct {
+			code   int
+			stderr string
+		}{
+			{36, "Boot-out failed: 36: Operation now in progress"},
+			{35, "Boot-out failed: 35: Resource temporarily unavailable"},
+		} {
+			errnoRunner := &fakeRunner{
+				runFn: func(_ context.Context, _ ...string) (string, string, error) {
+					return "", tc.stderr, fakeExitErr{code: tc.code, msg: fmt.Sprintf("exit status %d", tc.code)}
+				},
+			}
+			if _, err := Install(context.Background(), InstallOptions{
+				HomeDir:    home1,
+				BinaryPath: validBin,
+				UID:        501,
+				Runner:     errnoRunner,
+			}); !errors.Is(err, ErrLaunchctlFailed) {
+				t.Errorf("Install errno %d: got %v, want ErrLaunchctlFailed", tc.code, err)
+			}
+			if _, err := Uninstall(context.Background(), UninstallOptions{
+				HomeDir: home1,
+				UID:     501,
+				Runner:  errnoRunner,
+			}); !errors.Is(err, ErrLaunchctlFailed) {
+				t.Errorf("Uninstall errno %d: got %v, want ErrLaunchctlFailed", tc.code, err)
+			}
+		}
+
+		// Symlinked HomeDir refused by Install (zero dirs created in target) and Uninstall (target plist untouched).
+		rootSymHome := t.TempDir()
+		realHome := filepath.Join(rootSymHome, "real-home")
+		_ = os.Mkdir(realHome, 0o700)
+		symHome := filepath.Join(rootSymHome, "sym-home")
+		_ = os.Symlink(realHome, symHome)
+		if _, err := Install(context.Background(), InstallOptions{
+			HomeDir: symHome, BinaryPath: validBin, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrSymlink) {
+			t.Fatalf("symlink HomeDir Install: got %v, want ErrSymlink", err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(realHome, "Library")); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("symlink HomeDir Install must create zero Library dirs in target, got err=%v", statErr)
+		}
+		targetLA := filepath.Join(realHome, "Library", "LaunchAgents")
+		_ = os.MkdirAll(targetLA, 0o700)
+		targetPlist := filepath.Join(targetLA, Label+".plist")
+		_ = os.WriteFile(targetPlist, []byte("keep"), 0o600)
+		if _, err := Uninstall(context.Background(), UninstallOptions{
+			HomeDir: symHome, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrSymlink) {
+			t.Fatalf("symlink HomeDir Uninstall: got %v, want ErrSymlink", err)
+		}
+		if raw, _ := os.ReadFile(targetPlist); string(raw) != "keep" {
+			t.Fatalf("symlink HomeDir Uninstall modified target plist: %q", string(raw))
+		}
+
+		// Symlinked ancestor of HomeDir refused by Install.
+		nestedUnderSym := filepath.Join(symHome, "nested")
+		_ = os.Mkdir(filepath.Join(realHome, "nested"), 0o700)
+		if _, err := Install(context.Background(), InstallOptions{
+			HomeDir: nestedUnderSym, BinaryPath: validBin, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrSymlink) {
+			t.Fatalf("symlink ancestor HomeDir Install: got %v, want ErrSymlink", err)
+		}
+
+		// Pre-existing symlink at sweep.log.stderr or sweep.log refused before bootstrap.
+		for _, logName := range []string{"sweep.log.stderr", "sweep.log"} {
+			homeSymLog := t.TempDir()
+			pSL, _ := Paths(homeSymLog)
+			_ = os.MkdirAll(pSL.LogDir, 0o700)
+			victimLog := filepath.Join(homeSymLog, "victim.log")
+			_ = os.WriteFile(victimLog, []byte("keep"), 0o600)
+			_ = os.Symlink(victimLog, filepath.Join(pSL.LogDir, logName))
+			calledRunner := &fakeRunner{}
+			if _, err := Install(context.Background(), InstallOptions{
+				HomeDir: homeSymLog, BinaryPath: validBin, UID: 501, Runner: calledRunner,
+			}); !errors.Is(err, ErrSymlink) {
+				t.Errorf("symlink %s Install: got %v, want ErrSymlink", logName, err)
+			}
+			if len(calledRunner.calls) != 0 {
+				t.Errorf("symlink %s Install must not invoke launchctl, got %+v", logName, calledRunner.calls)
+			}
+		}
+
+		// Post-bootout parent dir swap to symlink during Uninstall refuses removal safely.
+		homeSwap := t.TempDir()
+		pSwap, _ := Paths(homeSwap)
+		_ = os.MkdirAll(pSwap.LaunchAgentsDir, 0o700)
+		_ = os.WriteFile(pSwap.PlistPath, []byte("orig"), 0o600)
+		victimLA := filepath.Join(homeSwap, "victim-la")
+		_ = os.Mkdir(victimLA, 0o700)
+		victimPlist := filepath.Join(victimLA, Label+".plist")
+		_ = os.WriteFile(victimPlist, []byte("keep-victim"), 0o600)
+		swapRunner := &fakeRunner{
+			runFn: func(_ context.Context, _ ...string) (string, string, error) {
+				_ = os.RemoveAll(pSwap.LaunchAgentsDir)
+				_ = os.Symlink(victimLA, pSwap.LaunchAgentsDir)
+				return "", "", nil
+			},
+		}
+		if _, err := Uninstall(context.Background(), UninstallOptions{
+			HomeDir: homeSwap, UID: 501, Runner: swapRunner,
+		}); !errors.Is(err, ErrSymlink) {
+			t.Fatalf("post-bootout swapped LaunchAgents Uninstall: got %v, want ErrSymlink", err)
+		}
+		if raw, _ := os.ReadFile(victimPlist); string(raw) != "keep-victim" {
+			t.Fatalf("swapped LaunchAgents Uninstall touched victim plist: %q", string(raw))
+		}
+
+		// Non-executable, directory, and missing binaries rejected.
+		for _, badBin := range []string{"", "relative/doorman", nonExecBin, binDir, filepath.Join(binDir, "missing")} {
+			if _, err := Install(context.Background(), InstallOptions{
+				HomeDir:    home1,
+				BinaryPath: badBin,
+				UID:        501,
+				Runner:     &fakeRunner{},
+			}); !errors.Is(err, ErrInvalidBinary) {
+				t.Errorf("bad binary %q: got %v, want ErrInvalidBinary", badBin, err)
+			}
+		}
+
+		// Invalid interval, negative throttle, negative UID.
+		if _, err := Install(context.Background(), InstallOptions{
+			HomeDir: home1, BinaryPath: validBin, Interval: 10 * time.Second, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("interval 10s: got %v, want ErrInvalidConfig", err)
+		}
+		if _, err := Install(context.Background(), InstallOptions{
+			HomeDir: home1, BinaryPath: validBin, ThrottleInterval: -5, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("negative throttle: got %v, want ErrInvalidConfig", err)
+		}
+		if _, err := Install(context.Background(), InstallOptions{
+			HomeDir: home1, BinaryPath: validBin, UID: -1, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("negative UID in Install: got %v, want ErrInvalidConfig", err)
+		}
+		if _, err := Uninstall(context.Background(), UninstallOptions{
+			HomeDir: home1, UID: -1, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("negative UID in Uninstall: got %v, want ErrInvalidConfig", err)
+		}
+
+		// Symlinked LaunchAgents dir refused by Install and Uninstall.
+		homeSymDir := t.TempDir()
+		realLA := filepath.Join(homeSymDir, "real-la")
+		_ = os.Mkdir(realLA, 0o700)
+		_ = os.Mkdir(filepath.Join(homeSymDir, "Library"), 0o700)
+		_ = os.Symlink(realLA, filepath.Join(homeSymDir, "Library", "LaunchAgents"))
+		if _, err := Install(context.Background(), InstallOptions{
+			HomeDir: homeSymDir, BinaryPath: validBin, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrSymlink) {
+			t.Errorf("symlink LaunchAgents Install: got %v, want ErrSymlink", err)
+		}
+		if _, err := Uninstall(context.Background(), UninstallOptions{
+			HomeDir: homeSymDir, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrSymlink) {
+			t.Errorf("symlink LaunchAgents Uninstall: got %v, want ErrSymlink", err)
+		}
+
+		// Symlinked plist refused by Install and Uninstall.
+		homeSymPlist := t.TempDir()
+		laDir := filepath.Join(homeSymPlist, "Library", "LaunchAgents")
+		_ = os.MkdirAll(laDir, 0o700)
+		victim := filepath.Join(homeSymPlist, "victim.plist")
+		_ = os.WriteFile(victim, []byte("keep"), 0o600)
+		plistPath := filepath.Join(laDir, Label+".plist")
+		_ = os.Symlink(victim, plistPath)
+
+		if _, err := Install(context.Background(), InstallOptions{
+			HomeDir: homeSymPlist, BinaryPath: validBin, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrSymlink) {
+			t.Errorf("symlink plist Install: got %v, want ErrSymlink", err)
+		}
+		if _, err := Uninstall(context.Background(), UninstallOptions{
+			HomeDir: homeSymPlist, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrSymlink) {
+			t.Errorf("symlink plist Uninstall: got %v, want ErrSymlink", err)
+		}
+		// Victim file untouched.
+		if raw, _ := os.ReadFile(victim); string(raw) != "keep" {
+			t.Fatalf("victim file modified: %q", string(raw))
+		}
+
+		// Directory at plist path refused.
+		_ = os.Remove(plistPath)
+		_ = os.Mkdir(plistPath, 0o700)
+		if _, err := Uninstall(context.Background(), UninstallOptions{
+			HomeDir: homeSymPlist, Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrNotRegularFile) {
+			t.Errorf("dir at plist Uninstall: got %v, want ErrNotRegularFile", err)
+		}
+
+		// Context cancellation propagates cleanly.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		cancelRunner := &fakeRunner{
+			runFn: func(c context.Context, _ ...string) (string, string, error) {
+				return "", "", c.Err()
+			},
+		}
+		homeCancel := t.TempDir()
+		if _, err := Install(ctx, InstallOptions{
+			HomeDir: homeCancel, BinaryPath: validBin, Runner: cancelRunner,
+		}); !errors.Is(err, context.Canceled) {
+			t.Errorf("canceled Install: got %v, want context.Canceled", err)
+		}
+		if _, err := Uninstall(ctx, UninstallOptions{
+			HomeDir: homeCancel, Runner: cancelRunner,
+		}); !errors.Is(err, context.Canceled) {
+			t.Errorf("canceled Uninstall: got %v, want context.Canceled", err)
+		}
+		if _, err := Uninstall(context.Background(), UninstallOptions{
+			HomeDir: "relative/home", Runner: &fakeRunner{},
+		}); !errors.Is(err, ErrInvalidConfig) {
+			t.Errorf("relative home Uninstall: got %v, want ErrInvalidConfig", err)
+		}
+		// Missing LaunchAgents dir on Uninstall is cleanly idempotent.
+		homeEmpty := t.TempDir()
+		uRes, err := Uninstall(context.Background(), UninstallOptions{
+			HomeDir: homeEmpty,
+			Runner: &fakeRunner{
+				runFn: func(_ context.Context, _ ...string) (string, string, error) {
+					return "", "No such process", fakeExitErr{code: 3, msg: "exit status 3"}
+				},
+			},
+		})
+		if err != nil || !uRes.Uninstalled || uRes.Unloaded || uRes.RemovedPlist {
+			t.Fatalf("empty home Uninstall: res=%+v err=%v", uRes, err)
+		}
+	})
+}
+
+func TestLimitedBufferTruncation(t *testing.T) {
+	t.Parallel()
+	b := &limitedBuffer{limit: 5}
+	n, err := b.Write([]byte("hello world"))
+	if err != nil || n != 11 || b.String() != "hello" {
+		t.Fatalf("Write = (%d, %v, %q), want (11, nil, %q)", n, err, b.String(), "hello")
+	}
+	n2, err2 := b.Write([]byte("more"))
+	if err2 != nil || n2 != 4 || b.String() != "hello" {
+		t.Fatalf("second Write = (%d, %v, %q), want (4, nil, %q)", n2, err2, b.String(), "hello")
+	}
+	if !isNotLoadedError("Could not find service", "", fmt.Errorf("failed")) {
+		t.Fatal("expected stdout not-loaded match")
+	}
+	if !isNotLoadedError("", "Boot-out failed: 3: error", fmt.Errorf("failed")) {
+		t.Fatal("expected exact errno 3 match")
+	}
+	if !isNotLoadedError("", "Boot-out failed: 113", fmt.Errorf("failed")) {
+		t.Fatal("expected exact errno 113 EOF match")
+	}
+	for _, nonMatch := range []string{
+		"Boot-out failed: 36: Operation now in progress",
+		"Boot-out failed: 35: Resource temporarily unavailable",
+		"Boot-out failed: 30: Read-only file system",
+		"Boot-out failed: 1130: unknown",
+	} {
+		if isNotLoadedError("", nonMatch, fmt.Errorf("failed")) {
+			t.Errorf("must NOT treat %q as not-loaded", nonMatch)
+		}
+	}
+	if isNotLoadedError("", "", nil) {
+		t.Fatal("nil error must not match not-loaded")
+	}
+
+	// Scalar-safe UTF-8 truncation in wrapLaunchctlError never splits multi-byte runes.
+	longUTF8 := strings.Repeat("é日😀", 80) // 240 scalars, 720 bytes
+	wrapped := wrapLaunchctlError("bootstrap", longUTF8, errors.New("exit status 5"))
+	if !utf8.ValidString(wrapped.Error()) {
+		t.Fatalf("wrapLaunchctlError produced invalid UTF-8: %q", wrapped.Error())
+	}
+	if !strings.Contains(wrapped.Error(), "...") {
+		t.Fatalf("expected truncated ellipsis in wrapped error: %q", wrapped.Error())
+	}
+}

@@ -4,8 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +22,7 @@ import (
 	"github.com/HMetcalfeW/doorman/internal/externalwire"
 	"github.com/HMetcalfeW/doorman/internal/ghexec"
 	"github.com/HMetcalfeW/doorman/internal/github"
+	"github.com/HMetcalfeW/doorman/internal/launchd"
 	"github.com/HMetcalfeW/doorman/internal/registry"
 )
 
@@ -511,4 +515,559 @@ func TestTrackListAndSweepRunAndStatus(t *testing.T) {
 	if code := Run([]string{"sweep", "run", "--interval", "10s"}, &out, &errBuf, deps); code != ExitSIGTERM {
 		t.Fatalf("sweep run SIGTERM exit = %d, want %d", code, ExitSIGTERM)
 	}
+}
+
+type fakeLaunchdRunner struct {
+	mu    sync.Mutex
+	calls [][]string
+	runFn func(ctx context.Context, args ...string) (string, string, error)
+}
+
+func (r *fakeLaunchdRunner) Run(ctx context.Context, args ...string) (string, string, error) {
+	r.mu.Lock()
+	r.calls = append(r.calls, append([]string(nil), args...))
+	fn := r.runFn
+	r.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, args...)
+	}
+	return "", "", nil
+}
+
+func TestSweepInstallAndUninstallCLI(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	binDir := t.TempDir()
+	fakeBin := filepath.Join(binDir, "doorman")
+	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatalf("write fake binary: %v", err)
+	}
+	nonExecBin := filepath.Join(binDir, "nonexec")
+	if err := os.WriteFile(nonExecBin, []byte("x"), 0o644); err != nil {
+		t.Fatalf("write nonexec: %v", err)
+	}
+
+	runner := &fakeLaunchdRunner{
+		runFn: func(_ context.Context, args ...string) (string, string, error) {
+			if len(args) > 0 && args[0] == "bootout" {
+				return "", "Could not find service", errors.New("not loaded")
+			}
+			return "", "", nil
+		},
+	}
+
+	deps := makeTestDeps(t, home, newFakeClock(1700000000), &fakeFetcher{})
+	deps.LaunchdRunner = runner
+	deps.ExecPath = func() (string, error) { return fakeBin, nil }
+	deps.UID = func() int { return 501 }
+
+	var out, errBuf bytes.Buffer
+
+	// Reject bad flags, --config, positional args, and out-of-range intervals with exit 20 (never 2).
+	for _, bad := range [][]string{
+		{"sweep", "install", "--config", "/tmp/c.json"},
+		{"sweep", "install", "--unknown"},
+		{"sweep", "install", "extra"},
+		{"sweep", "install", "--interval", "29s"},
+		{"sweep", "install", "--interval", "3601s"},
+		{"sweep", "install", "--interval", "bogus"},
+		{"sweep", "install", "--bin", nonExecBin},
+		{"sweep", "uninstall", "--config", "/tmp/c.json"},
+		{"sweep", "uninstall", "--unknown"},
+		{"sweep", "uninstall", "extra"},
+	} {
+		out.Reset()
+		errBuf.Reset()
+		if code := Run(bad, &out, &errBuf, deps); code != ExitPolicyError {
+			t.Errorf("bad args %v: exit = %d, want %d (stderr=%q)", bad, code, ExitPolicyError, errBuf.String())
+		}
+	}
+
+	// Malformed or policy-invalid canonical config.json fails sweep install with exit 20 without calling launchctl.
+	badCfgHome := t.TempDir()
+	badCfgDir := filepath.Join(badCfgHome, ".config", "doorman")
+	if err := os.MkdirAll(badCfgDir, 0o700); err != nil {
+		t.Fatalf("mkdir config dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(badCfgDir, "config.json"), []byte(`{"schema":"doorman.config.v1","unknown_field":true}`), 0o600); err != nil {
+		t.Fatalf("write invalid config: %v", err)
+	}
+	badCfgRunner := &fakeLaunchdRunner{}
+	badCfgDeps := makeTestDeps(t, badCfgHome, newFakeClock(1700000000), &fakeFetcher{})
+	badCfgDeps.LaunchdRunner = badCfgRunner
+	badCfgDeps.ExecPath = func() (string, error) { return fakeBin, nil }
+	badCfgDeps.UID = func() int { return 501 }
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "install"}, &out, &errBuf, badCfgDeps); code != ExitPolicyError {
+		t.Fatalf("invalid config.json sweep install exit = %d, want %d (stderr=%q)", code, ExitPolicyError, errBuf.String())
+	}
+	if len(badCfgRunner.calls) != 0 {
+		t.Fatalf("invalid config.json sweep install must not invoke launchctl, got %+v", badCfgRunner.calls)
+	}
+
+	// JSON install with explicit --interval and --bin.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "install", "--interval", "90s", "--bin", fakeBin, "--json"}, &out, &errBuf, deps); code != ExitOK {
+		t.Fatalf("sweep install --json: exit=%d stderr=%s", code, errBuf.String())
+	}
+	var instRec SweepInstallReceipt
+	if err := json.Unmarshal(out.Bytes(), &instRec); err != nil {
+		t.Fatalf("decode SweepInstallReceipt: %v", err)
+	}
+	wantPaths, err := launchd.Paths(home)
+	if err != nil {
+		t.Fatalf("launchd.Paths: %v", err)
+	}
+	if instRec.Schema != "doorman.sweep.install.v1" ||
+		instRec.Label != launchd.Label ||
+		instRec.PlistPath != wantPaths.PlistPath ||
+		instRec.LogPath != wantPaths.LogPath ||
+		instRec.IntervalSeconds != 90 ||
+		!instRec.Installed {
+		t.Fatalf("unexpected SweepInstallReceipt: %+v", instRec)
+	}
+	if len(runner.calls) != 2 ||
+		!reflect.DeepEqual(runner.calls[0], []string{"bootout", "gui/501/dev.doorman.sweep"}) ||
+		!reflect.DeepEqual(runner.calls[1], []string{"bootstrap", "gui/501", wantPaths.PlistPath}) {
+		t.Fatalf("unexpected launchctl calls: %+v", runner.calls)
+	}
+
+	// Human install using default ExecPath and default 60s interval.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "install"}, &out, &errBuf, deps); code != ExitOK {
+		t.Fatalf("sweep install human: exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "sweep installed: label=dev.doorman.sweep interval=60s") {
+		t.Fatalf("unexpected human install output: %q", out.String())
+	}
+
+	// Bootstrap failure exits 20.
+	failDeps := deps
+	failDeps.LaunchdRunner = &fakeLaunchdRunner{
+		runFn: func(_ context.Context, args ...string) (string, string, error) {
+			if len(args) > 0 && args[0] == "bootstrap" {
+				return "", "bootstrap refused", errors.New("exit status 5")
+			}
+			return "", "", nil
+		},
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "install"}, &out, &errBuf, failDeps); code != ExitPolicyError {
+		t.Fatalf("bootstrap failure exit = %d, want 20", code)
+	}
+
+	// ExecPath error exits 20.
+	badExecDeps := deps
+	badExecDeps.ExecPath = func() (string, error) { return "", errors.New("exec lookup failed") }
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "install"}, &out, &errBuf, badExecDeps); code != ExitPolicyError {
+		t.Fatalf("ExecPath error exit = %d, want 20", code)
+	}
+
+	// Active uninstall --json unloads and removes plist.
+	activeUnRunner := &fakeLaunchdRunner{}
+	unDeps := deps
+	unDeps.LaunchdRunner = activeUnRunner
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "uninstall", "--json"}, &out, &errBuf, unDeps); code != ExitOK {
+		t.Fatalf("sweep uninstall --json: exit=%d stderr=%s", code, errBuf.String())
+	}
+	var unRec SweepUninstallReceipt
+	if err := json.Unmarshal(out.Bytes(), &unRec); err != nil {
+		t.Fatalf("decode SweepUninstallReceipt: %v", err)
+	}
+	if unRec.Schema != "doorman.sweep.uninstall.v1" || !unRec.Unloaded || !unRec.RemovedPlist || !unRec.Uninstalled {
+		t.Fatalf("unexpected SweepUninstallReceipt: %+v", unRec)
+	}
+
+	// Second human uninstall is idempotent exit 0.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "uninstall"}, &out, &errBuf, deps); code != ExitOK {
+		t.Fatalf("sweep uninstall idempotent: exit=%d stderr=%s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "unloaded=false removed_plist=false") {
+		t.Fatalf("unexpected human uninstall output: %q", out.String())
+	}
+
+	// Unexpected bootout failure on uninstall exits 20.
+	failUnDeps := deps
+	failUnDeps.LaunchdRunner = &fakeLaunchdRunner{
+		runFn: func(_ context.Context, _ ...string) (string, string, error) {
+			return "", "permission denied", errors.New("exit status 1")
+		},
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "uninstall"}, &out, &errBuf, failUnDeps); code != ExitPolicyError {
+		t.Fatalf("uninstall bootout error exit = %d, want 20", code)
+	}
+
+	// Signal exit codes: SIGINT (130) on install, SIGTERM (143) on uninstall.
+	sigIntCh := make(chan os.Signal, 1)
+	sigIntDeps := deps
+	sigIntDeps.SignalCh = sigIntCh
+	sigIntDeps.LaunchdRunner = &fakeLaunchdRunner{
+		runFn: func(ctx context.Context, _ ...string) (string, string, error) {
+			sigIntCh <- syscall.SIGINT
+			<-ctx.Done()
+			return "", "", ctx.Err()
+		},
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "install"}, &out, &errBuf, sigIntDeps); code != ExitSIGINT {
+		t.Fatalf("sweep install SIGINT exit = %d, want %d", code, ExitSIGINT)
+	}
+
+	sigTermCh := make(chan os.Signal, 1)
+	sigTermDeps := deps
+	sigTermDeps.SignalCh = sigTermCh
+	sigTermDeps.LaunchdRunner = &fakeLaunchdRunner{
+		runFn: func(ctx context.Context, _ ...string) (string, string, error) {
+			sigTermCh <- syscall.SIGTERM
+			<-ctx.Done()
+			return "", "", ctx.Err()
+		},
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "uninstall"}, &out, &errBuf, sigTermDeps); code != ExitSIGTERM {
+		t.Fatalf("sweep uninstall SIGTERM exit = %d, want %d", code, ExitSIGTERM)
+	}
+}
+
+func TestSweepRunWithRotatingLogFile(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	clk := newFakeClock(1700000000)
+	sender := &fakeExternalSender{}
+
+	fetcher := &fakeFetcher{
+		resolveRepoFn: func(_ context.Context, _, owner, repo string) (github.RepoIdentity, error) {
+			return github.RepoIdentity{RepoID: 901, NameWithOwner: owner + "/" + repo}, nil
+		},
+		fetchPRFn: func(_ context.Context, req github.FetchRequest) (github.FetchResult, error) {
+			return makeGreenFetchResult(t, req, func(s *eval.PRSnapshot) { s.RepoID = 901 }), nil
+		},
+	}
+	deps := makeTestDeps(t, home, clk, fetcher)
+	deps.ExternalSender = sender
+
+	logDir := filepath.Join(t.TempDir(), "logs")
+	logPath := filepath.Join(logDir, "sweep.log")
+
+	var out, errBuf bytes.Buffer
+	// Reject relative and control-character --log-file values with exit 20 and sanitized stderr.
+	for _, badLog := range []string{"relative/sweep.log", "/tmp/bad\x1b[31m/sweep.log", "/tmp/bad\n/sweep.log"} {
+		out.Reset()
+		errBuf.Reset()
+		if code := Run([]string{"sweep", "run", "--once", "--log-file", badLog}, &out, &errBuf, deps); code != ExitPolicyError {
+			t.Errorf("bad --log-file %q exit = %d, want 20", badLog, code)
+		}
+		if strings.ContainsRune(errBuf.String(), '\x1b') {
+			t.Errorf("unsanitized escape sequence in stderr for %q: %q", badLog, errBuf.String())
+		}
+	}
+
+	// Successful logged --once tick creates 0700 dir and 0600 log file.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "run", "--once", "--log-file", logPath}, &out, &errBuf, deps); code != ExitOK {
+		t.Fatalf("sweep run --once --log-file exit = %d, stderr = %s", code, errBuf.String())
+	}
+
+	dirInfo, err := os.Lstat(logDir)
+	if err != nil || dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("log dir stat: err=%v mode=%04o, want 0700", err, dirInfo.Mode().Perm())
+	}
+	fileInfo, err := os.Lstat(logPath)
+	if err != nil || fileInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("log file stat: err=%v mode=%04o, want 0600", err, fileInfo.Mode().Perm())
+	}
+	rawLog, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile sweep.log: %v", err)
+	}
+	logText := string(rawLog)
+	if !strings.Contains(logText, "[INFO] sweep started") ||
+		!strings.Contains(logText, "[INFO] tick status=ok") ||
+		!strings.Contains(logText, "[INFO] sweep stopped cleanly") {
+		t.Fatalf("unexpected sweep.log contents:\n%s", logText)
+	}
+
+	// Bellhop offline error is logged as WARN.
+	sender.offline = true
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "run", "--once", "--log-file", logPath}, &out, &errBuf, deps); code != ExitOK {
+		t.Fatalf("sweep run offline bellhop exit = %d, stderr = %s", code, errBuf.String())
+	}
+	rawLog, _ = os.ReadFile(logPath)
+	if !strings.Contains(string(rawLog), "[WARN] bellhop delivery error:") {
+		t.Fatalf("expected bellhop delivery error WARN in log:\n%s", string(rawLog))
+	}
+
+	// Idle-exit with --log-file exits 0 cleanly once registry is idle.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "run", "--idle-exit", "--log-file", logPath}, &out, &errBuf, deps); code != ExitOK {
+		t.Fatalf("logged sweep run --idle-exit exit = %d, stderr = %s", code, errBuf.String())
+	}
+
+	// Tick error under --once --log-file logs ERROR lines and exits 20.
+	cfgDir := filepath.Join(home, ".config", "doorman")
+	_ = os.MkdirAll(cfgDir, 0o700)
+	// Corrupt registry.json after startup so RunOnce fails cleanly during tick.
+	regStore, err := registry.NewStore(home)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	if err := os.WriteFile(regStore.RegistryPath(), []byte("{not-json"), 0o600); err != nil {
+		t.Fatalf("corrupt registry: %v", err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "run", "--once", "--log-file", logPath}, &out, &errBuf, deps); code != ExitPolicyError {
+		t.Fatalf("logged sweep run tick error exit = %d, want 20", code)
+	}
+	rawLog, _ = os.ReadFile(logPath)
+	if !strings.Contains(string(rawLog), "[ERROR] tick error:") || !strings.Contains(string(rawLog), "[ERROR] sweep exited with error:") {
+		t.Fatalf("expected tick and exit error lines in log:\n%s", string(rawLog))
+	}
+	_ = os.Remove(regStore.RegistryPath())
+
+	// SIGTERM during logged sweep run logs shutdown line and exits 143.
+	sender.offline = false
+	sigCh := make(chan os.Signal, 1)
+	deps.SignalCh = sigCh
+	clk.onSleep = func(_ time.Duration) { sigCh <- syscall.SIGTERM }
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "run", "--interval", "10s", "--log-file", logPath}, &out, &errBuf, deps); code != ExitSIGTERM {
+		t.Fatalf("logged sweep run SIGTERM exit = %d, want %d", code, ExitSIGTERM)
+	}
+	rawLog, _ = os.ReadFile(logPath)
+	if !strings.Contains(string(rawLog), "sweep stopped on signal exit=143") {
+		t.Fatalf("expected signal shutdown line in log:\n%s", string(rawLog))
+	}
+
+	// Symlinked log target fails closed exit 20.
+	symTarget := filepath.Join(t.TempDir(), "outside.log")
+	_ = os.WriteFile(symTarget, []byte("x"), 0o600)
+	symLog := filepath.Join(logDir, "sym.log")
+	_ = os.Symlink(symTarget, symLog)
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sweep", "run", "--once", "--log-file", symLog}, &out, &errBuf, deps); code != ExitPolicyError {
+		t.Fatalf("symlink --log-file exit = %d, want 20", code)
+	}
+}
+
+func TestWorkflowCloseOutRepoIDMismatchWatchUIDAndCIFailed(t *testing.T) {
+	t.Parallel()
+
+	t.Run("cold wait --repo-id mismatch detects rename and old-name reuse", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		clk := newFakeClock(1700000000)
+
+		// Initially org/old has repo_id=100; after rename org/old->org/new, org/old is reused as repo_id=200.
+		currentIDs := map[string]uint64{
+			"org/old": 200,
+			"org/new": 100,
+		}
+		fetcher := &fakeFetcher{
+			fetchPRFn: func(_ context.Context, req github.FetchRequest) (github.FetchResult, error) {
+				slug := req.Owner + "/" + req.Repo
+				observedID := currentIDs[slug]
+				if req.ExpectedRepoID > 0 && observedID != req.ExpectedRepoID {
+					return github.FetchResult{}, fmt.Errorf("%w: expected %d, got %d", github.ErrRepoIDMismatch, req.ExpectedRepoID, observedID)
+				}
+				return makeGreenFetchResult(t, req, func(s *eval.PRSnapshot) {
+					s.RepoID = observedID
+					s.State = "MERGED"
+					s.MergeCommitOID = cliMergeOID
+				}), nil
+			},
+		}
+		deps := makeTestDeps(t, home, clk, fetcher)
+
+		// Cold verification against reused old name with original repo_id=100 MUST stop with exit 20 + repo_id_mismatch.
+		var out, errBuf bytes.Buffer
+		code := Run([]string{
+			"wait",
+			"--repo", "org/old",
+			"--repo-id", "100",
+			"--pr", "42",
+			"--head", cliHeadOID,
+			"--base", "main",
+			"--phase", "merge",
+		}, &out, &errBuf, deps)
+		if code != ExitPolicyError {
+			t.Fatalf("cold wait repo_id mismatch exit = %d, want %d (stderr=%q)", code, ExitPolicyError, errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), "repo_id_mismatch") {
+			t.Fatalf("expected repo_id_mismatch on stderr, got %q", errBuf.String())
+		}
+		if out.Len() != 0 {
+			t.Fatalf("expected empty stdout on policy error, got %q", out.String())
+		}
+
+		// Cold verification against renamed org/new with repo_id=100 confirms merged exit 14 with merge_commit_oid.
+		out.Reset()
+		errBuf.Reset()
+		code = Run([]string{
+			"wait",
+			"--repo", "org/new",
+			"--repo-id", "100",
+			"--pr", "42",
+			"--head", cliHeadOID,
+			"--base", "main",
+			"--phase", "merge",
+		}, &out, &errBuf, deps)
+		if code != eval.ExitMerged {
+			t.Fatalf("cold wait merged exit = %d, want %d (stderr=%q)", code, eval.ExitMerged, errBuf.String())
+		}
+		var verdict eval.Verdict
+		if err := json.Unmarshal(out.Bytes(), &verdict); err != nil {
+			t.Fatalf("decode merged verdict: %v", err)
+		}
+		if verdict.Outcome != eval.OutcomeMerged || verdict.RepoID != 100 || verdict.MergeCommitOID == nil || *verdict.MergeCommitOID != cliMergeOID {
+			t.Fatalf("unexpected merged verdict: %+v", verdict)
+		}
+	})
+
+	t.Run("idempotent track remove --watch-uid after retirement and PR reopen", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		clk := newFakeClock(1700000000)
+		sender := &fakeExternalSender{}
+
+		fetcher := &fakeFetcher{
+			resolveRepoFn: func(_ context.Context, _, owner, repo string) (github.RepoIdentity, error) {
+				return github.RepoIdentity{RepoID: 300, NameWithOwner: owner + "/" + repo}, nil
+			},
+			fetchPRFn: func(_ context.Context, req github.FetchRequest) (github.FetchResult, error) {
+				return makeGreenFetchResult(t, req, func(s *eval.PRSnapshot) {
+					s.RepoID = 300
+					s.State = "MERGED"
+					s.MergeCommitOID = cliMergeOID
+				}), nil
+			},
+		}
+		deps := makeTestDeps(t, home, clk, fetcher)
+		deps.ExternalSender = sender
+
+		var out, errBuf bytes.Buffer
+		if code := Run([]string{"track", "add", "--repo", "acme/app", "--pr", "7", "--head", cliHeadOID}, &out, &errBuf, deps); code != ExitOK {
+			t.Fatalf("track add: exit=%d stderr=%s", code, errBuf.String())
+		}
+		var first TrackAddReceipt
+		_ = json.Unmarshal(out.Bytes(), &first)
+
+		// Sweep retires watch on MERGED terminal transition.
+		out.Reset()
+		if code := Run([]string{"sweep", "run", "--once"}, &out, &errBuf, deps); code != ExitOK {
+			t.Fatalf("sweep run --once: exit=%d stderr=%s", code, errBuf.String())
+		}
+
+		// Close-out removes original watch_uid idempotently after retirement.
+		out.Reset()
+		if code := Run([]string{"track", "remove", "--watch-uid", first.WatchUID}, &out, &errBuf, deps); code != ExitOK {
+			t.Fatalf("remove retired watch_uid: exit=%d stderr=%s", code, errBuf.String())
+		}
+		var remRetired TrackRemoveReceipt
+		_ = json.Unmarshal(out.Bytes(), &remRetired)
+		if remRetired.Removed {
+			t.Fatalf("expected removed=false for already-retired watch_uid, got %+v", remRetired)
+		}
+
+		// Re-track reopened PR with new head (new watch_uid) and verify removing original watch_uid is still idempotent exit 0.
+		out.Reset()
+		if code := Run([]string{"track", "add", "--repo", "acme/app", "--pr", "7", "--head", cliOtherOID}, &out, &errBuf, deps); code != ExitOK {
+			t.Fatalf("track add reopened: exit=%d stderr=%s", code, errBuf.String())
+		}
+		var reopened TrackAddReceipt
+		_ = json.Unmarshal(out.Bytes(), &reopened)
+
+		out.Reset()
+		if code := Run([]string{"track", "remove", "--watch-uid", first.WatchUID}, &out, &errBuf, deps); code != ExitOK {
+			t.Fatalf("remove old watch_uid after reopen: exit=%d stderr=%s", code, errBuf.String())
+		}
+		store, _ := registry.NewStore(home)
+		reg, _ := store.Load()
+		if w := reg.Watches[reopened.WireID]; w == nil || w.WatchUID != reopened.WatchUID {
+			t.Fatalf("old watch_uid removal must preserve reopened watch %q, got %+v", reopened.WatchUID, w)
+		}
+	})
+
+	t.Run("exit 11 ci_failed verdict carries check failure names and conclusions for runner-loss classification", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		clk := newFakeClock(1700000000)
+
+		fetcher := &fakeFetcher{
+			fetchPRFn: func(_ context.Context, req github.FetchRequest) (github.FetchResult, error) {
+				return makeGreenFetchResult(t, req, func(s *eval.PRSnapshot) {
+					s.HeadCommit.StatusCheckRollupState = "FAILURE"
+					s.HeadCommit.CheckSuites[0].Conclusion = "FAILURE"
+					s.HeadCommit.CheckRuns = []eval.CheckRun{
+						{
+							ID:           "CR_1",
+							Name:         "CI / macos-unit-tests",
+							Status:       "COMPLETED",
+							Conclusion:   "FAILURE",
+							CheckSuiteID: "CS_1",
+						},
+						{
+							ID:           "CR_2",
+							Name:         "CI / macos-runner-setup",
+							Status:       "COMPLETED",
+							Conclusion:   "CANCELLED",
+							CheckSuiteID: "CS_1",
+						},
+					}
+				}), nil
+			},
+		}
+		deps := makeTestDeps(t, home, clk, fetcher)
+
+		var out, errBuf bytes.Buffer
+		code := Run([]string{
+			"wait",
+			"--repo", "owner/repo",
+			"--pr", "42",
+			"--head", cliHeadOID,
+			"--phase", "review",
+		}, &out, &errBuf, deps)
+		if code != eval.ExitCIFailed {
+			t.Fatalf("wait ci_failed exit = %d, want %d (stderr=%q)", code, eval.ExitCIFailed, errBuf.String())
+		}
+		var verdict eval.Verdict
+		if err := json.Unmarshal(out.Bytes(), &verdict); err != nil {
+			t.Fatalf("decode ci_failed verdict: %v", err)
+		}
+		if verdict.Schema != eval.VerdictSchemaVersion || verdict.Outcome != eval.OutcomeCIFailed || verdict.Checks.Failed != 2 {
+			t.Fatalf("unexpected ci_failed verdict summary: %+v", verdict)
+		}
+		if len(verdict.Checks.Failures) != 2 {
+			t.Fatalf("expected 2 check failures, got %+v", verdict.Checks.Failures)
+		}
+		got := map[string]string{}
+		for _, f := range verdict.Checks.Failures {
+			got[f.Name] = f.Conclusion
+		}
+		if got["CI / macos-unit-tests"] != "FAILURE" || got["CI / macos-runner-setup"] != "CANCELLED" {
+			t.Fatalf("unexpected check failure breakdown: %+v", verdict.Checks.Failures)
+		}
+	})
 }
