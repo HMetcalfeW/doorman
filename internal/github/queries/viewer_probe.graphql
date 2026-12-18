@@ -1,0 +1,10 @@
+query ViewerProbe {
+  rateLimit {
+    cost
+    remaining
+    resetAt
+  }
+  viewer {
+    login
+  }
+}

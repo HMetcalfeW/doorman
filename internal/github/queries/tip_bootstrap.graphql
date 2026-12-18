@@ -1,0 +1,21 @@
+query TipBootstrap($owner: String!, $name: String!, $pr: Int!) {
+  rateLimit {
+    cost
+    remaining
+    resetAt
+  }
+  repository(owner: $owner, name: $name) {
+    fullDatabaseId
+    nameWithOwner
+    isArchived
+    pullRequest(number: $pr) {
+      state
+      baseRefName
+      baseRefOid
+      headRefOid
+      mergeCommit {
+        oid
+      }
+    }
+  }
+}
