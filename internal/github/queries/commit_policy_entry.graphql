@@ -1,0 +1,22 @@
+query CommitPolicyEntry($owner: String!, $name: String!, $oid: GitObjectID!) {
+  rateLimit {
+    cost
+    remaining
+    resetAt
+  }
+  repository(owner: $owner, name: $name) {
+    object(oid: $oid) {
+      __typename
+      ... on Commit {
+        tree {
+          entries {
+            name
+            oid
+            mode
+            type
+          }
+        }
+      }
+    }
+  }
+}

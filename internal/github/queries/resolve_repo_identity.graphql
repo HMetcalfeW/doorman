@@ -1,0 +1,12 @@
+query ResolveRepoIdentity($owner: String!, $name: String!) {
+  rateLimit {
+    cost
+    remaining
+    resetAt
+  }
+  repository(owner: $owner, name: $name) {
+    fullDatabaseId
+    nameWithOwner
+    isArchived
+  }
+}

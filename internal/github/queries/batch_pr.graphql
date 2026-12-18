@@ -1,0 +1,443 @@
+query BatchPR(
+  $pageSize: Int!
+  $owner0: String!
+  $name0: String!
+  $pr0: Int!
+  $expectedHead0: GitObjectID!
+  $owner1: String!
+  $name1: String!
+  $pr1: Int!
+  $expectedHead1: GitObjectID!
+) {
+  rateLimit {
+    cost
+    remaining
+    resetAt
+  }
+  p0: repository(owner: $owner0, name: $name0) {
+    fullDatabaseId
+    nameWithOwner
+    isArchived
+    viewerPermission
+    headObj: object(oid: $expectedHead0) {
+      __typename
+      ... on Commit {
+        oid
+        committedDate
+        checkSuites(first: $pageSize) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            ...CheckSuiteFields
+          }
+        }
+        statusCheckRollup {
+          state
+          contexts(first: $pageSize) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            nodes {
+              __typename
+              ... on CheckRun {
+                id
+                name
+                status
+                conclusion
+                startedAt
+                completedAt
+                detailsUrl
+                isRequired(pullRequestNumber: $pr0)
+                checkSuite {
+                  ...CheckSuiteFields
+                }
+              }
+              ... on StatusContext {
+                id
+                context
+                state
+                createdAt
+                updatedAt
+                targetUrl
+                isRequired(pullRequestNumber: $pr0)
+              }
+            }
+          }
+        }
+      }
+    }
+    pullRequest(number: $pr0) {
+      ...BatchPRCoreFields
+      potentialMergeCommit {
+        oid
+        committedDate
+        checkSuites(first: $pageSize) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            ...CheckSuiteFields
+          }
+        }
+        statusCheckRollup {
+          state
+          contexts(first: $pageSize) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            nodes {
+              __typename
+              ... on CheckRun {
+                id
+                name
+                status
+                conclusion
+                startedAt
+                completedAt
+                detailsUrl
+                isRequired(pullRequestNumber: $pr0)
+                checkSuite {
+                  ...CheckSuiteFields
+                }
+              }
+              ... on StatusContext {
+                id
+                context
+                state
+                createdAt
+                updatedAt
+                targetUrl
+                isRequired(pullRequestNumber: $pr0)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  p1: repository(owner: $owner1, name: $name1) {
+    fullDatabaseId
+    nameWithOwner
+    isArchived
+    viewerPermission
+    headObj: object(oid: $expectedHead1) {
+      __typename
+      ... on Commit {
+        oid
+        committedDate
+        checkSuites(first: $pageSize) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            ...CheckSuiteFields
+          }
+        }
+        statusCheckRollup {
+          state
+          contexts(first: $pageSize) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            nodes {
+              __typename
+              ... on CheckRun {
+                id
+                name
+                status
+                conclusion
+                startedAt
+                completedAt
+                detailsUrl
+                isRequired(pullRequestNumber: $pr1)
+                checkSuite {
+                  ...CheckSuiteFields
+                }
+              }
+              ... on StatusContext {
+                id
+                context
+                state
+                createdAt
+                updatedAt
+                targetUrl
+                isRequired(pullRequestNumber: $pr1)
+              }
+            }
+          }
+        }
+      }
+    }
+    pullRequest(number: $pr1) {
+      ...BatchPRCoreFields
+      potentialMergeCommit {
+        oid
+        committedDate
+        checkSuites(first: $pageSize) {
+          pageInfo {
+            hasNextPage
+            endCursor
+          }
+          nodes {
+            ...CheckSuiteFields
+          }
+        }
+        statusCheckRollup {
+          state
+          contexts(first: $pageSize) {
+            pageInfo {
+              hasNextPage
+              endCursor
+            }
+            nodes {
+              __typename
+              ... on CheckRun {
+                id
+                name
+                status
+                conclusion
+                startedAt
+                completedAt
+                detailsUrl
+                isRequired(pullRequestNumber: $pr1)
+                checkSuite {
+                  ...CheckSuiteFields
+                }
+              }
+              ... on StatusContext {
+                id
+                context
+                state
+                createdAt
+                updatedAt
+                targetUrl
+                isRequired(pullRequestNumber: $pr1)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fragment ActorFields on Actor {
+  __typename
+  login
+  ... on User {
+    databaseId
+  }
+  ... on Bot {
+    databaseId
+  }
+}
+
+fragment CheckSuiteFields on CheckSuite {
+  id
+  status
+  conclusion
+  createdAt
+  updatedAt
+  app {
+    slug
+    databaseId
+  }
+  workflowRun {
+    id
+    runNumber
+    runAttempt
+    event
+    workflow {
+      databaseId
+      name
+      resourcePath
+    }
+  }
+}
+
+fragment BatchPRCoreFields on PullRequest {
+  state
+  isDraft
+  updatedAt
+  baseRefName
+  baseRefOid
+  headRefOid
+  mergeable
+  mergeStateStatus
+  reviewDecision
+  mergeCommit {
+    oid
+  }
+  isInMergeQueue
+  mergeQueueEntry {
+    state
+  }
+  autoMergeRequest {
+    enabledAt
+  }
+  author {
+    ...ActorFields
+  }
+  baseRef {
+    branchProtectionRule {
+      requiresStatusChecks
+      requiredStatusChecks {
+        context
+        app {
+          slug
+          databaseId
+        }
+      }
+      requiredStatusCheckContexts
+    }
+    rules(first: $pageSize) {
+      pageInfo {
+        hasNextPage
+        endCursor
+      }
+      nodes {
+        type
+        parameters {
+          __typename
+          ... on RequiredStatusChecksParameters {
+            requiredStatusChecks {
+              context
+              integrationId
+            }
+            strictRequiredStatusChecksPolicy
+          }
+        }
+      }
+    }
+  }
+  reviews(first: $pageSize) {
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      id
+      fullDatabaseId
+      state
+      submittedAt
+      authorAssociation
+      commit {
+        oid
+      }
+      author {
+        ...ActorFields
+      }
+    }
+  }
+  latestOpinionatedReviews(first: $pageSize) {
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      id
+      fullDatabaseId
+      state
+      submittedAt
+      authorAssociation
+      commit {
+        oid
+      }
+      author {
+        ...ActorFields
+      }
+    }
+  }
+  reviewThreads(first: $pageSize) {
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      id
+      isResolved
+      isOutdated
+      path
+      line
+      firstComment: comments(first: 1) {
+        nodes {
+          fullDatabaseId
+          authorAssociation
+          author {
+            ...ActorFields
+          }
+        }
+      }
+      lastComment: comments(last: 1) {
+        nodes {
+          fullDatabaseId
+        }
+      }
+    }
+  }
+  labels(first: $pageSize) {
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      name
+    }
+  }
+  timelineItems(
+    first: $pageSize
+    itemTypes: [COMMENT_DELETED_EVENT, LABELED_EVENT, REVIEW_DISMISSED_EVENT]
+  ) {
+    pageInfo {
+      hasNextPage
+      endCursor
+    }
+    nodes {
+      __typename
+      ... on CommentDeletedEvent {
+        id
+        createdAt
+        actor {
+          ...ActorFields
+        }
+        deletedCommentAuthor {
+          ...ActorFields
+        }
+      }
+      ... on LabeledEvent {
+        id
+        createdAt
+        label {
+          name
+        }
+        actor {
+          ...ActorFields
+        }
+      }
+      ... on ReviewDismissedEvent {
+        id
+        createdAt
+        previousReviewState
+        review {
+          id
+          fullDatabaseId
+          state
+          submittedAt
+          commit {
+            oid
+          }
+          author {
+            ...ActorFields
+          }
+        }
+      }
+    }
+  }
+}
