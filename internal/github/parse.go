@@ -776,94 +776,182 @@ type singlePRParsed struct {
 	TimelinePage      gqlPageInfo
 }
 
-func parseSinglePRData(data json.RawMessage, host string, pr int, observedAtUnix int64) (singlePRParsed, error) {
-	var root struct {
-		RateLimit  *gqlRateLimit `json:"rateLimit"`
-		Repository *struct {
-			FullDatabaseID   json.RawMessage  `json:"fullDatabaseId"`
-			NameWithOwner    string           `json:"nameWithOwner"`
-			IsArchived       bool             `json:"isArchived"`
-			ViewerPermission string           `json:"viewerPermission"`
-			HeadObj          *gqlCommitChecks `json:"headObj"`
-			PullRequest      *struct {
-				State            string  `json:"state"`
-				IsDraft          bool    `json:"isDraft"`
-				UpdatedAt        string  `json:"updatedAt"`
-				BaseRefName      string  `json:"baseRefName"`
-				BaseRefOID       string  `json:"baseRefOid"`
-				HeadRefOID       string  `json:"headRefOid"`
-				Mergeable        string  `json:"mergeable"`
-				MergeStateStatus string  `json:"mergeStateStatus"`
-				ReviewDecision   *string `json:"reviewDecision"`
-				MergeCommit      *struct {
-					OID string `json:"oid"`
-				} `json:"mergeCommit"`
-				IsInMergeQueue  bool `json:"isInMergeQueue"`
-				MergeQueueEntry *struct {
-					State string `json:"state"`
-				} `json:"mergeQueueEntry"`
-				AutoMergeRequest *struct {
-					EnabledAt string `json:"enabledAt"`
-				} `json:"autoMergeRequest"`
-				Author               *gqlActor        `json:"author"`
-				PotentialMergeCommit *gqlCommitChecks `json:"potentialMergeCommit"`
-				BaseRef              *struct {
-					BranchProtectionRule *struct {
-						RequiresStatusChecks bool `json:"requiresStatusChecks"`
-						RequiredStatusChecks *[]*struct {
-							Context string  `json:"context"`
-							App     *gqlApp `json:"app"`
-						} `json:"requiredStatusChecks"`
-						RequiredStatusCheckContexts []string `json:"requiredStatusCheckContexts"`
-					} `json:"branchProtectionRule"`
-					Rules *struct {
-						PageInfo gqlPageInfo    `json:"pageInfo"`
-						Nodes    []*gqlRuleNode `json:"nodes"`
-					} `json:"rules"`
-				} `json:"baseRef"`
-				Reviews *struct {
-					PageInfo gqlPageInfo      `json:"pageInfo"`
-					Nodes    []*gqlReviewNode `json:"nodes"`
-				} `json:"reviews"`
-				LatestOpinionatedReviews *struct {
-					PageInfo gqlPageInfo      `json:"pageInfo"`
-					Nodes    []*gqlReviewNode `json:"nodes"`
-				} `json:"latestOpinionatedReviews"`
-				ReviewThreads *struct {
-					PageInfo gqlPageInfo      `json:"pageInfo"`
-					Nodes    []*gqlThreadNode `json:"nodes"`
-				} `json:"reviewThreads"`
-				Labels *struct {
-					PageInfo gqlPageInfo     `json:"pageInfo"`
-					Nodes    []*gqlLabelNode `json:"nodes"`
-				} `json:"labels"`
-				TimelineItems *struct {
-					PageInfo gqlPageInfo       `json:"pageInfo"`
-					Nodes    []json.RawMessage `json:"nodes"`
-				} `json:"timelineItems"`
-			} `json:"pullRequest"`
-		} `json:"repository"`
-	}
+type gqlPullRequestNode struct {
+	State            string  `json:"state"`
+	IsDraft          bool    `json:"isDraft"`
+	UpdatedAt        string  `json:"updatedAt"`
+	BaseRefName      string  `json:"baseRefName"`
+	BaseRefOID       string  `json:"baseRefOid"`
+	HeadRefOID       string  `json:"headRefOid"`
+	Mergeable        string  `json:"mergeable"`
+	MergeStateStatus string  `json:"mergeStateStatus"`
+	ReviewDecision   *string `json:"reviewDecision"`
+	MergeCommit      *struct {
+		OID string `json:"oid"`
+	} `json:"mergeCommit"`
+	IsInMergeQueue  bool `json:"isInMergeQueue"`
+	MergeQueueEntry *struct {
+		State string `json:"state"`
+	} `json:"mergeQueueEntry"`
+	AutoMergeRequest *struct {
+		EnabledAt string `json:"enabledAt"`
+	} `json:"autoMergeRequest"`
+	Author               *gqlActor        `json:"author"`
+	PotentialMergeCommit *gqlCommitChecks `json:"potentialMergeCommit"`
+	BaseRef              *struct {
+		BranchProtectionRule *struct {
+			RequiresStatusChecks bool `json:"requiresStatusChecks"`
+			RequiredStatusChecks *[]*struct {
+				Context string  `json:"context"`
+				App     *gqlApp `json:"app"`
+			} `json:"requiredStatusChecks"`
+			RequiredStatusCheckContexts []string `json:"requiredStatusCheckContexts"`
+		} `json:"branchProtectionRule"`
+		Rules *struct {
+			PageInfo gqlPageInfo    `json:"pageInfo"`
+			Nodes    []*gqlRuleNode `json:"nodes"`
+		} `json:"rules"`
+	} `json:"baseRef"`
+	Reviews *struct {
+		PageInfo gqlPageInfo      `json:"pageInfo"`
+		Nodes    []*gqlReviewNode `json:"nodes"`
+	} `json:"reviews"`
+	LatestOpinionatedReviews *struct {
+		PageInfo gqlPageInfo      `json:"pageInfo"`
+		Nodes    []*gqlReviewNode `json:"nodes"`
+	} `json:"latestOpinionatedReviews"`
+	ReviewThreads *struct {
+		PageInfo gqlPageInfo      `json:"pageInfo"`
+		Nodes    []*gqlThreadNode `json:"nodes"`
+	} `json:"reviewThreads"`
+	Labels *struct {
+		PageInfo gqlPageInfo     `json:"pageInfo"`
+		Nodes    []*gqlLabelNode `json:"nodes"`
+	} `json:"labels"`
+	TimelineItems *struct {
+		PageInfo gqlPageInfo       `json:"pageInfo"`
+		Nodes    []json.RawMessage `json:"nodes"`
+	} `json:"timelineItems"`
+}
 
-	if err := json.Unmarshal(data, &root); err != nil {
-		return singlePRParsed{}, fmt.Errorf("decode SinglePR data: %w", err)
+type gqlPRRepository struct {
+	FullDatabaseID   json.RawMessage  `json:"fullDatabaseId"`
+	NameWithOwner    string           `json:"nameWithOwner"`
+	IsArchived       bool             `json:"isArchived"`
+	ViewerPermission string           `json:"viewerPermission"`
+	HeadObj          *gqlCommitChecks `json:"headObj"`
+	PullRequest      json.RawMessage  `json:"pullRequest"`
+}
+
+func decodeGraphQLObject(data json.RawMessage) (map[string]json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, fmt.Errorf("GraphQL data is null or empty")
 	}
-	if root.Repository == nil || root.Repository.PullRequest == nil {
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &rawMap); err != nil {
+		return nil, fmt.Errorf("decode GraphQL data object: %w", err)
+	}
+	if rawMap == nil {
+		return nil, fmt.Errorf("GraphQL data is not an object")
+	}
+	return rawMap, nil
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+func decodeOptionalRateLimit(rawMap map[string]json.RawMessage) *gqlRateLimit {
+	rawRL, ok := rawMap["rateLimit"]
+	if !ok {
+		return nil
+	}
+	trimmed := bytes.TrimSpace(rawRL)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var parsedRL gqlRateLimit
+	if err := json.Unmarshal(trimmed, &parsedRL); err != nil {
+		return nil
+	}
+	return &parsedRL
+}
+
+func parseSinglePRData(data json.RawMessage, host string, pr int, observedAtUnix int64) (singlePRParsed, error) {
+	rawMap, err := decodeGraphQLObject(data)
+	if err != nil {
+		return singlePRParsed{}, &IncompleteError{Permanent: false, Reason: "malformed_single_pr_data", Err: err}
+	}
+	rl := decodeOptionalRateLimit(rawMap)
+	rawRepo, exists := rawMap["repository"]
+	if !exists {
+		return singlePRParsed{}, &IncompleteError{Permanent: false, Reason: "missing_repository_field"}
+	}
+	if isJSONNull(rawRepo) {
+		return singlePRParsed{}, fmt.Errorf("%w: repository or pull request not found", budget.ErrAuthOrNotFound)
+	}
+	var repo gqlPRRepository
+	if err := json.Unmarshal(bytes.TrimSpace(rawRepo), &repo); err != nil {
+		return singlePRParsed{}, &IncompleteError{Permanent: false, Reason: "malformed_single_pr_data", Err: err}
+	}
+	return parsePRRepositoryNode(&repo, rl, host, pr, observedAtUnix)
+}
+
+func parseBatchPRRawData(data json.RawMessage) (*gqlRateLimit, map[string]json.RawMessage, error) {
+	rawMap, err := decodeGraphQLObject(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	return decodeOptionalRateLimit(rawMap), rawMap, nil
+}
+
+func parseBatchPRSlot(raw json.RawMessage, rateLimit *gqlRateLimit, host string, pr int, observedAtUnix int64) (singlePRParsed, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return singlePRParsed{}, &IncompleteError{Permanent: false, Reason: "missing_batch_pr_slot"}
+	}
+	if bytes.Equal(trimmed, []byte("null")) {
+		return singlePRParsed{}, fmt.Errorf("%w: repository or pull request not found", budget.ErrAuthOrNotFound)
+	}
+	var repo gqlPRRepository
+	if err := json.Unmarshal(trimmed, &repo); err != nil {
+		return singlePRParsed{}, &IncompleteError{Permanent: false, Reason: "malformed_batch_pr_slot", Err: err}
+	}
+	return parsePRRepositoryNode(&repo, rateLimit, host, pr, observedAtUnix)
+}
+
+func parsePRRepositoryNode(repo *gqlPRRepository, rateLimit *gqlRateLimit, host string, pr int, observedAtUnix int64) (singlePRParsed, error) {
+	if repo == nil {
 		return singlePRParsed{}, fmt.Errorf("%w: repository or pull request not found", budget.ErrAuthOrNotFound)
 	}
 
-	repoID, err := parseBigIntUint64(root.Repository.FullDatabaseID)
+	repoID, err := parseBigIntUint64(repo.FullDatabaseID)
 	if err != nil {
 		return singlePRParsed{}, fmt.Errorf("%w: repository fullDatabaseId: %v", ErrPermanentIncomplete, err)
 	}
+	if _, _, slugErr := ValidateRepoSlug(repo.NameWithOwner); slugErr != nil {
+		return singlePRParsed{}, &IncompleteError{Permanent: true, Reason: "invalid_repo_name_with_owner", Err: slugErr}
+	}
 
-	prData := root.Repository.PullRequest
+	trimmedPR := bytes.TrimSpace(repo.PullRequest)
+	if len(trimmedPR) == 0 {
+		return singlePRParsed{}, &IncompleteError{Permanent: false, Reason: "missing_pull_request_field"}
+	}
+	if bytes.Equal(trimmedPR, []byte("null")) {
+		return singlePRParsed{}, fmt.Errorf("%w: repository or pull request not found", budget.ErrAuthOrNotFound)
+	}
+	var prData gqlPullRequestNode
+	if err := json.Unmarshal(trimmedPR, &prData); err != nil {
+		return singlePRParsed{}, &IncompleteError{Permanent: false, Reason: "malformed_pull_request", Err: err}
+	}
+
 	snap := eval.PRSnapshot{
 		Complete:         true,
 		Host:             host,
 		RepoID:           repoID,
-		Repo:             root.Repository.NameWithOwner,
-		ViewerPermission: root.Repository.ViewerPermission,
+		Repo:             repo.NameWithOwner,
+		ViewerPermission: repo.ViewerPermission,
 		PRNumber:         pr,
 		State:            prData.State,
 		IsDraft:          prData.IsDraft,
@@ -877,9 +965,9 @@ func parseSinglePRData(data json.RawMessage, host string, pr int, observedAtUnix
 		UpdatedAtUnix:    parseRFC3339Unix(prData.UpdatedAt),
 		ObservedAtUnix:   observedAtUnix,
 	}
-	if root.RateLimit != nil {
-		snap.RateLimitCost = root.RateLimit.Cost
-		snap.RateLimitRemaining = root.RateLimit.Remaining
+	if rateLimit != nil {
+		snap.RateLimitCost = rateLimit.Cost
+		snap.RateLimitRemaining = rateLimit.Remaining
 	}
 	if prData.ReviewDecision != nil {
 		snap.ReviewDecision = *prData.ReviewDecision
@@ -894,13 +982,13 @@ func parseSinglePRData(data json.RawMessage, host string, pr int, observedAtUnix
 		snap.AutoMergeEnabled = true
 	}
 
-	headParsed := parseCommitChecks(root.Repository.HeadObj, true, "head_check_suites")
+	headParsed := parseCommitChecks(repo.HeadObj, true, "head_check_suites")
 	snap.HeadCommit = headParsed.Commit
 	pmcParsed := parseCommitChecks(prData.PotentialMergeCommit, false, "pmc_check_suites")
 	snap.PotentialMergeCommit = pmcParsed.Commit
 
 	out := singlePRParsed{
-		IsArchived:       root.Repository.IsArchived,
+		IsArchived:       repo.IsArchived,
 		HeadSuitesPage:   headParsed.SuitesPage,
 		HeadContextsPage: headParsed.ContextsPage,
 		PMCSuitesPage:    pmcParsed.SuitesPage,

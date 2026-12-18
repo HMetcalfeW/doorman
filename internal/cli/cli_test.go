@@ -75,6 +75,7 @@ type fakeFetcher struct {
 	resolveRepoFn func(ctx context.Context, host, owner, repo string) (github.RepoIdentity, error)
 	tipBootFn     func(ctx context.Context, host, owner, repo string, pr int) (github.TipBootstrapResult, error)
 	fetchPRFn     func(ctx context.Context, req github.FetchRequest) (github.FetchResult, error)
+	fetchBatchFn  func(ctx context.Context, reqs []github.BatchFetchRequest) (map[string]github.BatchFetchResult, error)
 	doctorRepoFn  func(ctx context.Context, req github.DoctorProbeRequest) (github.DoctorProbeResult, error)
 
 	mu         sync.Mutex
@@ -114,6 +115,18 @@ func (f *fakeFetcher) FetchPRSnapshot(ctx context.Context, req github.FetchReque
 	f.fetchCalls++
 	f.mu.Unlock()
 	return f.fetchPRFn(ctx, req)
+}
+
+func (f *fakeFetcher) FetchBatchPRSnapshots(ctx context.Context, reqs []github.BatchFetchRequest) (map[string]github.BatchFetchResult, error) {
+	if f.fetchBatchFn != nil {
+		return f.fetchBatchFn(ctx, reqs)
+	}
+	out := make(map[string]github.BatchFetchResult, len(reqs))
+	for _, item := range reqs {
+		res, err := f.FetchPRSnapshot(ctx, item.Request)
+		out[item.Key] = github.BatchFetchResult{Result: res, Err: err}
+	}
+	return out, nil
 }
 
 func (f *fakeFetcher) DoctorProbeRepo(ctx context.Context, req github.DoctorProbeRequest) (github.DoctorProbeResult, error) {
