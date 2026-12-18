@@ -20,6 +20,7 @@ import (
 	"github.com/HMetcalfeW/doorman/internal/ghexec"
 	"github.com/HMetcalfeW/doorman/internal/gitcache"
 	"github.com/HMetcalfeW/doorman/internal/github"
+	"github.com/HMetcalfeW/doorman/internal/sweep"
 )
 
 const (
@@ -82,6 +83,8 @@ type Dependencies struct {
 	GHRunnerFactory func(homeDir, supportDir string) (ghexec.Runner, string, func(), error)
 	OriginResolver  func(ctx context.Context, workdir string) (host, owner, repo string, err error)
 	SocketPinger    func(ctx context.Context, socketPath string) error
+	ExternalSender  sweep.ExternalSender
+	GHStats         func() ghexec.Stats
 }
 
 // DefaultDependencies returns production dependencies backed by os.UserHomeDir,
@@ -121,7 +124,8 @@ func DefaultDependencies(version string) Dependencies {
 		OriginResolver: func(ctx context.Context, workdir string) (string, string, string, error) {
 			return github.ResolveOriginRepo(ctx, workdir, os.Stat, nil)
 		},
-		SocketPinger: PingBellhopExternalSocket,
+		SocketPinger:   PingBellhopExternalSocket,
+		ExternalSender: sweep.NewSocketSender(),
 	}
 }
 
@@ -153,6 +157,9 @@ func (d Dependencies) withDefaults() Dependencies {
 	}
 	if d.SocketPinger == nil {
 		d.SocketPinger = def.SocketPinger
+	}
+	if d.ExternalSender == nil {
+		d.ExternalSender = def.ExternalSender
 	}
 	return d
 }
@@ -194,6 +201,12 @@ func Run(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 	case "doctor":
 		return runDoctor(args[1:], stdout, stderr, deps)
 
+	case "track":
+		return runTrack(args[1:], stdout, stderr, deps)
+
+	case "sweep":
+		return runSweep(args[1:], stdout, stderr, deps)
+
 	default:
 		fmt.Fprintf(stderr, "doorman: unknown command %q\n", args[0])
 		printUsage(stderr)
@@ -207,6 +220,8 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Commands:")
 	fmt.Fprintln(w, "  status    Evaluate a pull request once and emit a body-free verdict JSON")
 	fmt.Fprintln(w, "  wait      Wait quietly for a pinned PR head to settle or hit a terminal state")
+	fmt.Fprintln(w, "  track     Manage persistent tracked pull requests (add, remove, list)")
+	fmt.Fprintln(w, "  sweep     Run or inspect the background batched PR sweep daemon (run, status)")
 	fmt.Fprintln(w, "  doctor    Verify gh binary, config, auth provenance, GraphQL, and Bellhop socket")
 	fmt.Fprintln(w, "  version   Print the doorman version")
 	fmt.Fprintln(w, "  help      Show this usage message")

@@ -1,6 +1,7 @@
 package github
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -149,12 +150,26 @@ type DoctorProbeResult struct {
 	IncompleteReasons            []string
 }
 
+// BatchFetchRequest pairs a caller-assigned key (such as a watch wire_id) with
+// its full per-PR FetchRequest.
+type BatchFetchRequest struct {
+	Key     string
+	Request FetchRequest
+}
+
+// BatchFetchResult holds the fetched snapshot or per-target error for one watch.
+type BatchFetchResult struct {
+	Result FetchResult
+	Err    error
+}
+
 // SnapshotFetcher abstracts all read-only GitHub queries behind a single boundary.
 type SnapshotFetcher interface {
 	ProbeViewer(ctx context.Context, host string) (ViewerProbeResult, error)
 	ResolveRepoIdentity(ctx context.Context, host, owner, repo string) (RepoIdentity, error)
 	TipBootstrap(ctx context.Context, host, owner, repo string, pr int) (TipBootstrapResult, error)
 	FetchPRSnapshot(ctx context.Context, req FetchRequest) (FetchResult, error)
+	FetchBatchPRSnapshots(ctx context.Context, reqs []BatchFetchRequest) (map[string]BatchFetchResult, error)
 	DoctorProbeRepo(ctx context.Context, req DoctorProbeRequest) (DoctorProbeResult, error)
 }
 
@@ -206,22 +221,30 @@ func (c *Client) ProbeViewer(ctx context.Context, host string) (ViewerProbeResul
 	if err != nil {
 		return ViewerProbeResult{}, err
 	}
-	var root struct {
-		RateLimit *gqlRateLimit `json:"rateLimit"`
-		Viewer    *struct {
-			Login string `json:"login"`
-		} `json:"viewer"`
-	}
-	if err := json.Unmarshal(data, &root); err != nil {
+	rawMap, err := decodeGraphQLObject(data)
+	if err != nil {
 		return ViewerProbeResult{}, &IncompleteError{Permanent: false, Reason: "malformed_viewer_response", Err: err}
 	}
-	if root.Viewer == nil || root.Viewer.Login == "" {
+	rawViewer, exists := rawMap["viewer"]
+	if !exists {
+		return ViewerProbeResult{}, &IncompleteError{Permanent: false, Reason: "missing_viewer_field"}
+	}
+	if isJSONNull(rawViewer) {
 		return ViewerProbeResult{}, fmt.Errorf("%w: viewer identity missing", budget.ErrAuthOrNotFound)
 	}
-	res := ViewerProbeResult{Login: root.Viewer.Login}
-	if root.RateLimit != nil {
-		res.RateLimitRemaining = root.RateLimit.Remaining
-		if ts, ok := budget.ParseResetTimestamp(root.RateLimit.ResetAt); ok {
+	var viewer struct {
+		Login string `json:"login"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(rawViewer), &viewer); err != nil {
+		return ViewerProbeResult{}, &IncompleteError{Permanent: false, Reason: "malformed_viewer_response", Err: err}
+	}
+	if viewer.Login == "" {
+		return ViewerProbeResult{}, fmt.Errorf("%w: viewer identity missing", budget.ErrAuthOrNotFound)
+	}
+	res := ViewerProbeResult{Login: viewer.Login}
+	if rl := decodeOptionalRateLimit(rawMap); rl != nil {
+		res.RateLimitRemaining = rl.Remaining
+		if ts, ok := budget.ParseResetTimestamp(rl.ResetAt); ok {
 			res.RateLimitResetUnix = ts
 		}
 	}
@@ -243,27 +266,36 @@ func (c *Client) ResolveRepoIdentity(ctx context.Context, host, owner, repo stri
 	if err != nil {
 		return RepoIdentity{}, err
 	}
-	var root struct {
-		Repository *struct {
-			FullDatabaseID json.RawMessage `json:"fullDatabaseId"`
-			NameWithOwner  string          `json:"nameWithOwner"`
-			IsArchived     bool            `json:"isArchived"`
-		} `json:"repository"`
-	}
-	if err := json.Unmarshal(data, &root); err != nil {
+	rawMap, err := decodeGraphQLObject(data)
+	if err != nil {
 		return RepoIdentity{}, &IncompleteError{Permanent: false, Reason: "malformed_repo_identity", Err: err}
 	}
-	if root.Repository == nil {
+	rawRepo, exists := rawMap["repository"]
+	if !exists {
+		return RepoIdentity{}, &IncompleteError{Permanent: false, Reason: "missing_repository_field"}
+	}
+	if isJSONNull(rawRepo) {
 		return RepoIdentity{}, fmt.Errorf("%w: repository %s/%s not found", budget.ErrAuthOrNotFound, owner, repo)
 	}
-	repoID, err := parseBigIntUint64(root.Repository.FullDatabaseID)
+	var repoObj struct {
+		FullDatabaseID json.RawMessage `json:"fullDatabaseId"`
+		NameWithOwner  string          `json:"nameWithOwner"`
+		IsArchived     bool            `json:"isArchived"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(rawRepo), &repoObj); err != nil {
+		return RepoIdentity{}, &IncompleteError{Permanent: false, Reason: "malformed_repo_identity", Err: err}
+	}
+	repoID, err := parseBigIntUint64(repoObj.FullDatabaseID)
 	if err != nil {
 		return RepoIdentity{}, &IncompleteError{Permanent: true, Reason: "invalid_repo_full_database_id", Err: err}
 	}
+	if _, _, slugErr := ValidateRepoSlug(repoObj.NameWithOwner); slugErr != nil {
+		return RepoIdentity{}, &IncompleteError{Permanent: true, Reason: "invalid_repo_name_with_owner", Err: slugErr}
+	}
 	return RepoIdentity{
 		RepoID:        repoID,
-		NameWithOwner: root.Repository.NameWithOwner,
-		IsArchived:    root.Repository.IsArchived,
+		NameWithOwner: repoObj.NameWithOwner,
+		IsArchived:    repoObj.IsArchived,
 	}, nil
 }
 
@@ -287,37 +319,56 @@ func (c *Client) TipBootstrap(ctx context.Context, host, owner, repo string, pr 
 	if err != nil {
 		return TipBootstrapResult{}, err
 	}
-	var root struct {
-		Repository *struct {
-			FullDatabaseID json.RawMessage `json:"fullDatabaseId"`
-			NameWithOwner  string          `json:"nameWithOwner"`
-			IsArchived     bool            `json:"isArchived"`
-			PullRequest    *struct {
-				State       string `json:"state"`
-				BaseRefName string `json:"baseRefName"`
-				BaseRefOID  string `json:"baseRefOid"`
-				HeadRefOID  string `json:"headRefOid"`
-				MergeCommit *struct {
-					OID string `json:"oid"`
-				} `json:"mergeCommit"`
-			} `json:"pullRequest"`
-		} `json:"repository"`
-	}
-	if err := json.Unmarshal(data, &root); err != nil {
+	rawMap, err := decodeGraphQLObject(data)
+	if err != nil {
 		return TipBootstrapResult{}, &IncompleteError{Permanent: false, Reason: "malformed_tip_bootstrap", Err: err}
 	}
-	if root.Repository == nil || root.Repository.PullRequest == nil {
+	rawRepo, exists := rawMap["repository"]
+	if !exists {
+		return TipBootstrapResult{}, &IncompleteError{Permanent: false, Reason: "missing_repository_field"}
+	}
+	if isJSONNull(rawRepo) {
 		return TipBootstrapResult{}, fmt.Errorf("%w: pull request %s/%s#%d not found", budget.ErrAuthOrNotFound, owner, repo, pr)
 	}
-	repoID, err := parseBigIntUint64(root.Repository.FullDatabaseID)
+	var repoObj struct {
+		FullDatabaseID json.RawMessage `json:"fullDatabaseId"`
+		NameWithOwner  string          `json:"nameWithOwner"`
+		IsArchived     bool            `json:"isArchived"`
+		PullRequest    json.RawMessage `json:"pullRequest"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(rawRepo), &repoObj); err != nil {
+		return TipBootstrapResult{}, &IncompleteError{Permanent: false, Reason: "malformed_tip_bootstrap", Err: err}
+	}
+	repoID, err := parseBigIntUint64(repoObj.FullDatabaseID)
 	if err != nil {
 		return TipBootstrapResult{}, &IncompleteError{Permanent: true, Reason: "invalid_repo_full_database_id", Err: err}
 	}
-	prData := root.Repository.PullRequest
+	if _, _, slugErr := ValidateRepoSlug(repoObj.NameWithOwner); slugErr != nil {
+		return TipBootstrapResult{}, &IncompleteError{Permanent: true, Reason: "invalid_repo_name_with_owner", Err: slugErr}
+	}
+	trimmedPR := bytes.TrimSpace(repoObj.PullRequest)
+	if len(trimmedPR) == 0 {
+		return TipBootstrapResult{}, &IncompleteError{Permanent: false, Reason: "missing_pull_request_field"}
+	}
+	if bytes.Equal(trimmedPR, []byte("null")) {
+		return TipBootstrapResult{}, fmt.Errorf("%w: pull request %s/%s#%d not found", budget.ErrAuthOrNotFound, owner, repo, pr)
+	}
+	var prData struct {
+		State       string `json:"state"`
+		BaseRefName string `json:"baseRefName"`
+		BaseRefOID  string `json:"baseRefOid"`
+		HeadRefOID  string `json:"headRefOid"`
+		MergeCommit *struct {
+			OID string `json:"oid"`
+		} `json:"mergeCommit"`
+	}
+	if err := json.Unmarshal(trimmedPR, &prData); err != nil {
+		return TipBootstrapResult{}, &IncompleteError{Permanent: false, Reason: "malformed_tip_bootstrap", Err: err}
+	}
 	res := TipBootstrapResult{
 		RepoID:        repoID,
-		NameWithOwner: root.Repository.NameWithOwner,
-		IsArchived:    root.Repository.IsArchived,
+		NameWithOwner: repoObj.NameWithOwner,
+		IsArchived:    repoObj.IsArchived,
 		State:         prData.State,
 		BaseRefName:   prData.BaseRefName,
 		BaseRefOID:    prData.BaseRefOID,
@@ -333,6 +384,10 @@ func (c *Client) TipBootstrap(ctx context.Context, host, owner, repo string, pr 
 // resolution with caching, exhaustive pagination with anchor re-verification,
 // oversize page-size halving, and multi-page candidate green confirmation.
 func (c *Client) FetchPRSnapshot(ctx context.Context, req FetchRequest) (FetchResult, error) {
+	return c.fetchPRSnapshotFromStep(ctx, req, 0)
+}
+
+func (c *Client) fetchPRSnapshotFromStep(ctx context.Context, req FetchRequest, startPageSizeIdx int) (FetchResult, error) {
 	if req.Host != config.DefaultHost {
 		return FetchResult{}, fmt.Errorf("%w: unsupported host %q", config.ErrInvalidConfig, req.Host)
 	}
@@ -346,7 +401,10 @@ func (c *Client) FetchPRSnapshot(ctx context.Context, req FetchRequest) (FetchRe
 		return FetchResult{}, fmt.Errorf("%w: invalid expected head %q", config.ErrInvalidConfig, req.ExpectedHead)
 	}
 
-	pageSizeIdx := 0
+	pageSizeIdx := startPageSizeIdx
+	if pageSizeIdx < 0 || pageSizeIdx >= len(c.pageSizeSteps) {
+		pageSizeIdx = 0
+	}
 	anchorRestarts := 0
 	confirmAttempts := 0
 	var prevGreenFingerprint string
