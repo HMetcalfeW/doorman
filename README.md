@@ -1,8 +1,13 @@
-# doorman
+<p align="center">
+  <img src="docs/doorman.png" width="128" alt="Gopher doorman tipping his cap and holding a door open">
+</p>
+<h1 align="center">doorman</h1>
 
-Quiet, read-only GitHub PR-wait CLI and background watcher for Bellhop.
+<p align="center">
+  <strong>A quiet, read-only GitHub pull request watcher for Bellhop.</strong>
+</p>
 
-`doorman` lets coding agents wait on GitHub pull-request CI, review gates, and merge readiness without burning LLM polling turns, and pushes level-triggered attention snapshots to Bellhop's local `external.sock` when a PR needs action or finishes.
+The `doorman` CLI lets coding agents wait for CI, reviews, and merge readiness without spending turns polling GitHub. The background watcher sends updates to Bellhop's local `external.sock` when a PR needs attention or finishes.
 
 ## Design Boundaries
 
