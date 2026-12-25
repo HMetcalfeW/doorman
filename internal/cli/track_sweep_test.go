@@ -539,6 +539,10 @@ func TestSweepInstallAndUninstallCLI(t *testing.T) {
 
 	home := t.TempDir()
 	binDir := t.TempDir()
+	// Install refuses a binary directory that a loose umask leaves group-writable.
+	if err := os.Chmod(binDir, 0o755); err != nil {
+		t.Fatalf("chmod bin dir: %v", err)
+	}
 	fakeBin := filepath.Join(binDir, "doorman")
 	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatalf("write fake binary: %v", err)

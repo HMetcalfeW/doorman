@@ -518,9 +518,11 @@ func writePlistString(buf *bytes.Buffer, indent, val string) {
 	buf.WriteString("</string>\n")
 }
 
-// validateExecutableBinary checks the file path resolves to, but returns path
-// itself: package managers keep a stable link to a versioned directory that an
-// upgrade deletes, so the resolved target must not be recorded.
+// validateExecutableBinary requires path to resolve to an executable regular
+// file that is not writableByOthers, over a route that passes verifyRoute. It
+// returns path itself: package managers keep a stable link to a versioned
+// directory that an upgrade deletes, so the resolved target must not be
+// recorded.
 func validateExecutableBinary(path string) (string, error) {
 	if err := validateSafeAbsPath(path, "binary path"); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrInvalidBinary, err)
@@ -540,20 +542,39 @@ func validateExecutableBinary(path string) (string, error) {
 	if info.Mode().Perm()&0o111 == 0 {
 		return "", fmt.Errorf("%w: %s is not executable", ErrInvalidBinary, resolved)
 	}
-	if resolved != cleaned {
-		if err := verifyLinkRoute(cleaned); err != nil {
-			return "", fmt.Errorf("%w: %w", ErrInvalidBinary, err)
-		}
+	if writableByOthers(info) {
+		return "", fmt.Errorf("%w: %w", ErrInvalidBinary, errWritableByOthers(resolved))
+	}
+	if err := verifyRoute(cleaned); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalidBinary, err)
 	}
 	return cleaned, nil
 }
 
-// verifyLinkRoute looks up the absolute path one component at a time, through
-// every link target, and refuses any step at which another local user could
-// repoint what launchd runs: a link in a world-writable directory, or any entry
-// of one without the sticky bit. Group-writable stays allowed: Homebrew's bin
-// directory is 0775.
-func verifyLinkRoute(path string) error {
+// writableByOthers reports whether the permission bits of info let other users
+// write to it. It reports true when the group of info cannot be read.
+func writableByOthers(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return !ok || modeWritableByOthers(info.Mode(), st.Gid)
+}
+
+// modeWritableByOthers trusts group write for wheel (0) and admin (80): admins
+// can already take over the machine, and Homebrew's directories are 0775 admin.
+func modeWritableByOthers(mode os.FileMode, gid uint32) bool {
+	perm := mode.Perm()
+	return perm&0o002 != 0 || (perm&0o020 != 0 && gid != 0 && gid != 80)
+}
+
+func errWritableByOthers(path string) error {
+	return fmt.Errorf("%w: %s is writable by other users; run chmod go-w on it", ErrInsecurePath, path)
+}
+
+// verifyRoute looks up the absolute path one component at a time, through every
+// link target. In a directory that is writableByOthers it refuses a link, and
+// refuses any other entry unless the directory is sticky, because another user
+// could replace that entry and so change what launchd runs. Owners and ACLs are
+// not checked, and neither are the permissions of the file reached.
+func verifyRoute(path string) error {
 	sep := string(filepath.Separator)
 	// dir is reached without links, so ".." can be taken from it lexically.
 	dir := sep
@@ -579,8 +600,8 @@ func verifyLinkRoute(path string) error {
 			return fmt.Errorf("lstat %s: %w", dir, err)
 		}
 		isLink := info.Mode()&os.ModeSymlink != 0
-		if dirInfo.Mode().Perm()&0o002 != 0 && (isLink || dirInfo.Mode()&os.ModeSticky == 0) {
-			return fmt.Errorf("%w: %s is world-writable", ErrInsecurePath, dir)
+		if writableByOthers(dirInfo) && (isLink || dirInfo.Mode()&os.ModeSticky == 0) {
+			return errWritableByOthers(dir)
 		}
 		if !isLink {
 			dir = entry

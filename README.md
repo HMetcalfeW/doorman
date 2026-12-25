@@ -18,6 +18,8 @@ The `doorman` CLI lets coding agents wait for CI, reviews, and merge readiness w
 
 ## Install
 
+No release is published yet, so the `brew` and download commands below work from v0.1.0; until then, [build from source](#build-from-source).
+
 ```sh
 brew install --cask HMetcalfeW/tap/doorman
 ```
