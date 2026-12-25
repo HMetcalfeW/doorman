@@ -200,6 +200,8 @@ func TestInstallBinaryPathChecks(t *testing.T) {
 		wantErr []error
 		// insecure, relative to root, is the path the error must name.
 		insecure string
+		// reason follows that path in the error; empty means the chmod advice.
+		reason string
 	}{
 		{
 			name: "link in a directory writable by an untrusted group",
@@ -246,6 +248,39 @@ func TestInstallBinaryPathChecks(t *testing.T) {
 				dir := mustMkdir(t, filepath.Join(root, "bin"), os.ModeSticky|0o777)
 				return makeFakeExecutable(t, dir, "doorman")
 			},
+			wantErr:  []error{ErrInvalidBinary, ErrInsecurePath},
+			insecure: "bin/doorman",
+			reason:   " is directly in ",
+		},
+		{
+			name: "unlinked file in a sticky directory writable by an untrusted group",
+			setup: func(t *testing.T, root string) string {
+				dir := mustMkdir(t, filepath.Join(root, "bin"), 0o755)
+				mustGroup(t, dir, untrustedGID(t), os.ModeSticky|0o775)
+				return makeFakeExecutable(t, dir, "doorman")
+			},
+			wantErr:  []error{ErrInvalidBinary, ErrInsecurePath},
+			insecure: "bin/doorman",
+			reason:   " is directly in ",
+		},
+		{
+			name: "link to a file directly in a sticky world-writable directory",
+			setup: func(t *testing.T, root string) string {
+				dir := mustMkdir(t, filepath.Join(root, "shared"), os.ModeSticky|0o777)
+				target := makeFakeExecutable(t, dir, "doorman")
+				return mustSymlink(t, target, filepath.Join(root, "doorman"))
+			},
+			wantErr:  []error{ErrInvalidBinary, ErrInsecurePath},
+			insecure: "shared/doorman",
+			reason:   " is directly in ",
+		},
+		{
+			name: "file in an own folder in a sticky world-writable directory",
+			setup: func(t *testing.T, root string) string {
+				shared := mustMkdir(t, filepath.Join(root, "tmp"), os.ModeSticky|0o777)
+				dir := mustMkdir(t, filepath.Join(shared, "own"), 0o700)
+				return makeFakeExecutable(t, dir, "doorman")
+			},
 		},
 		{
 			name: "link in a sticky directory writable by an untrusted group",
@@ -256,7 +291,8 @@ func TestInstallBinaryPathChecks(t *testing.T) {
 				return mustSymlink(t, target, filepath.Join(dir, "doorman"))
 			},
 			wantErr:  []error{ErrInvalidBinary, ErrInsecurePath},
-			insecure: "bin",
+			insecure: "bin/doorman",
+			reason:   " is a link in ",
 		},
 		{
 			name: "link to a world-writable file",
@@ -342,7 +378,9 @@ func TestInstallBinaryPathChecks(t *testing.T) {
 				dir := mustMkdir(t, filepath.Join(root, "bin"), os.ModeSticky|0o777)
 				return mustSymlink(t, target, filepath.Join(dir, "doorman"))
 			},
-			wantErr: []error{ErrInvalidBinary, ErrInsecurePath},
+			wantErr:  []error{ErrInvalidBinary, ErrInsecurePath},
+			insecure: "bin/doorman",
+			reason:   " is a link in ",
 		},
 		{
 			// Each ".." is right only from the directory the links lead to.
@@ -442,7 +480,11 @@ func TestInstallBinaryPathChecks(t *testing.T) {
 				}
 			}
 			if tc.insecure != "" && err != nil {
-				want := filepath.Join(root, tc.insecure) + " is writable by other users; run chmod go-w"
+				reason := tc.reason
+				if reason == "" {
+					reason = " is writable by other users; run chmod go-w"
+				}
+				want := filepath.Join(root, tc.insecure) + reason
 				if !strings.Contains(err.Error(), want) {
 					t.Errorf("Install: got %q, want it to contain %q", err, want)
 				}
@@ -456,6 +498,135 @@ func TestInstallBinaryPathChecks(t *testing.T) {
 			}
 			if _, err := os.Lstat(paths.PlistPath); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("refused binary must leave no plist, got err=%v", err)
+			}
+		})
+	}
+}
+
+// firstSharedEntry returns the first entry on the way to the symlink-free path
+// that a sticky directory writableByOthers holds, or "" when there is none. A
+// temporary directory can itself be below such a directory.
+func firstSharedEntry(t *testing.T, path string) string {
+	t.Helper()
+	found := ""
+	for entry := path; filepath.Dir(entry) != entry; entry = filepath.Dir(entry) {
+		info, err := os.Stat(filepath.Dir(entry))
+		if err != nil {
+			t.Fatalf("stat: %v", err)
+		}
+		if info.Mode()&os.ModeSticky != 0 && writableByOthers(info) {
+			found = entry
+		}
+	}
+	return found
+}
+
+// standInUser makes the path checks see the files of the test user as belonging
+// to someone else. A test that calls it must not be parallel.
+func standInUser(t *testing.T) {
+	t.Helper()
+	if os.Getuid() == 0 {
+		t.Skip("files made by root are trusted for every user")
+	}
+	other := os.Getuid() + 1
+	orig := currentUID
+	currentUID = func() int { return other }
+	t.Cleanup(func() { currentUID = orig })
+}
+
+// binaryInFolder makes the folder dir holding a binary, and returns the binary.
+func binaryInFolder(t *testing.T, dir string) string {
+	t.Helper()
+	return makeFakeExecutable(t, mustMkdir(t, dir, 0o755), "doorman")
+}
+
+// binaryAt makes a binary at path.
+func binaryAt(t *testing.T, path string) string {
+	t.Helper()
+	return makeFakeExecutable(t, filepath.Dir(path), filepath.Base(path))
+}
+
+// Not parallel: standInUser replaces a package variable.
+func TestSharedDirectoryEntryOwner(t *testing.T) {
+	cases := []struct {
+		name string
+		// entry, relative to root, is held in the sticky directory root/tmp.
+		entry     string
+		setupFile func(t *testing.T, entry string) string
+		group     bool
+	}{
+		{name: "folder in a sticky world-writable directory", entry: "tmp/theirs", setupFile: binaryInFolder},
+		{name: "folder in a sticky directory writable by an untrusted group", entry: "tmp/theirs", setupFile: binaryInFolder, group: true},
+		{name: "file in a sticky world-writable directory", entry: "tmp/doorman", setupFile: binaryAt},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := privateTempDir(t)
+			shared := mustMkdir(t, filepath.Join(root, "tmp"), os.ModeSticky|0o777)
+			if tc.group {
+				mustGroup(t, shared, untrustedGID(t), os.ModeSticky|0o775)
+			}
+			entry := filepath.Join(root, tc.entry)
+			bin := tc.setupFile(t, entry)
+			standInUser(t)
+
+			_, err := validateExecutableBinary(bin)
+			if !errors.Is(err, ErrInvalidBinary) || !errors.Is(err, ErrInsecurePath) {
+				t.Fatalf("got %v, want %v and %v", err, ErrInvalidBinary, ErrInsecurePath)
+			}
+			if above := firstSharedEntry(t, root); above != "" {
+				entry = above
+			}
+			want := entry + " is owned by another user and is in " + filepath.Dir(entry) + ", "
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("got %q, want it to contain %q", err, want)
+			}
+		})
+	}
+
+	t.Run("owner is not checked outside a shared directory", func(t *testing.T) {
+		root := privateTempDir(t)
+		if above := firstSharedEntry(t, root); above != "" {
+			t.Skipf("temporary directory is below a shared directory: %s", above)
+		}
+		prefix := mustMkdir(t, filepath.Join(root, "prefix"), 0o755)
+		mustGroup(t, prefix, 80, 0o775)
+		bin := makeFakeExecutable(t, prefix, "doorman")
+		standInUser(t)
+
+		if _, err := validateExecutableBinary(bin); err != nil {
+			t.Fatalf("validateExecutableBinary: %v", err)
+		}
+	})
+}
+
+// fakeOwner is a FileInfo that only reports the system data it holds.
+type fakeOwner struct {
+	os.FileInfo
+	sys any
+}
+
+func (f fakeOwner) Sys() any { return f.sys }
+
+func TestOwnedBySelfOrRoot(t *testing.T) {
+	t.Parallel()
+
+	self := uint32(os.Getuid())
+	cases := []struct {
+		name string
+		sys  any
+		want bool
+	}{
+		{"current user", &syscall.Stat_t{Uid: self}, true},
+		{"root", &syscall.Stat_t{Uid: 0}, true},
+		{"another user", &syscall.Stat_t{Uid: self + 1}, false},
+		{"unreadable owner", nil, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := ownedBySelfOrRoot(fakeOwner{sys: tc.sys}); got != tc.want {
+				t.Errorf("ownedBySelfOrRoot(%+v) = %v, want %v", tc.sys, got, tc.want)
 			}
 		})
 	}
