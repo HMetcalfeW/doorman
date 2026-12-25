@@ -1,0 +1,104 @@
+version: 2
+
+builds:
+  - id: doorman
+    main: ./cmd/doorman
+    binary: doorman
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+
+archives:
+  - id: doorman
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: "checksums.txt"
+
+# Keyless: cosign signs with the GitHub identity of the release workflow.
+signs:
+  - cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - --yes
+
+homebrew_casks:
+  - name: doorman
+    binaries:
+      - doorman
+    homepage: "https://github.com/HMetcalfeW/doorman"
+    description: "Read-only GitHub pull request watcher for Bellhop"
+    repository:
+      owner: HMetcalfeW
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    dependencies:
+      - formula: gh
+    # A prerelease tag must not reach the tap.
+    skip_upload: auto
+    caveats: |
+      The background watcher is macOS only. To start it:
+        doorman sweep install
+      Run it again after every upgrade. Pass a custom --interval
+      again, or it goes back to the default.
+      Before uninstalling, run:
+        doorman sweep uninstall
+    hooks:
+      post:
+        # The binaries have no Apple signature, so Gatekeeper refuses to run them while quarantined.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/doorman"]
+          end
+    # launchctl belongs here and not under uninstall, which Homebrew also runs
+    # on upgrade: that would unload the watcher.
+    zap:
+      launchctl:
+        - dev.doorman.sweep
+      trash:
+        - "~/Library/LaunchAgents/dev.doorman.sweep.plist"
+        - "~/Library/Logs/doorman"
+        - "~/Library/Application Support/doorman"
+        - "~/.config/doorman"
+
+release:
+  prerelease: auto
+  # The tag message has the highlights.
+  header: |
+    {{ .TagBody }}
+
+changelog:
+  sort: asc
+  format: "{{ .Message }}"
+  filters:
+    # Only the commits of merged pull requests, which have their title and number.
+    include:
+      - '^(feat\([^)]+\)|fix(\([^)]+\))?): .* \(#\d+\)$'
+      - '^[a-z]+(\([^)]+\))?!: .* \(#\d+\)$'
+  groups:
+    - title: Breaking changes
+      regexp: '^[a-z]+(\([^)]+\))?!:'
+      order: 0
+    - title: Features
+      regexp: '^feat(\([^)]+\))?:'
+      order: 1
+    - title: Fixes
+      regexp: '^fix(\([^)]+\))?:'
+      order: 2

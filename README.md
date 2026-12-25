@@ -16,7 +16,52 @@ The `doorman` CLI lets coding agents wait for CI, reviews, and merge readiness w
 - **Zero credential storage:** delegates authentication to the user's already-authenticated `gh` CLI (`>= 2.106.0`) or an explicitly supplied `GH_TOKEN`.
 - **Body-free verdicts:** emits structured `doorman.verdict.v1` JSON metadata without persisting or printing raw comment or review prose.
 
-## Build
+## Install
+
+No release is published yet, so the `brew` and download commands below work from v0.1.0; until then, [build from source](#build-from-source).
+
+```sh
+brew install --cask HMetcalfeW/tap/doorman
+```
+
+Homebrew also installs `gh`. To watch pull requests in the background on macOS, run `doorman sweep install`.
+
+### Upgrade
+
+```sh
+brew upgrade --cask HMetcalfeW/tap/doorman
+doorman sweep install
+```
+
+The second command restarts the background watcher on the new version. Pass the same `--interval` again if you set one.
+
+### Uninstall
+
+```sh
+doorman sweep uninstall
+brew uninstall --cask HMetcalfeW/tap/doorman
+```
+
+Add `--zap` to the `brew` command to also remove doorman's configuration, state and logs.
+
+### Download a release
+
+Archives for macOS and Linux are on the [releases page](https://github.com/HMetcalfeW/doorman/releases). Each release signs `checksums.txt` with [cosign](https://github.com/sigstore/cosign) as this repository's release workflow. To check a download with cosign 3, put `checksums.txt`, `checksums.txt.sigstore.json` and your archive in one folder and run this in it:
+
+```sh
+id='^https://github\.com/HMetcalfeW/doorman/\.github/workflows/release\.yml@refs/(tags/v[^/]+|heads/main)$'
+issuer=https://token.actions.githubusercontent.com
+
+cosign verify-blob --certificate-identity-regexp "$id" --certificate-oidc-issuer "$issuer" \
+  --bundle checksums.txt.sigstore.json checksums.txt &&
+  shasum -a 256 --ignore-missing -c checksums.txt
+```
+
+On a Linux system without `shasum`, use `sha256sum --ignore-missing -c checksums.txt` as the last command.
+
+You need `gh` installed too. Move the binary to where it will stay before running `doorman sweep install`, which records its path. The macOS binary has no Apple signature; if macOS blocks it, run `xattr -d com.apple.quarantine doorman` after checking it.
+
+### Build from source
 
 ```sh
 CGO_ENABLED=0 go build -o doorman ./cmd/doorman

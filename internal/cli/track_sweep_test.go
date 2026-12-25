@@ -539,10 +539,9 @@ func TestSweepInstallAndUninstallCLI(t *testing.T) {
 
 	home := t.TempDir()
 	binDir := t.TempDir()
-	fakeBin := filepath.Join(binDir, "doorman")
-	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatalf("write fake binary: %v", err)
-	}
+	// Install refuses a binary under a shared directory such as /tmp, which may
+	// hold t.TempDir, so these are system executables. Neither is run.
+	const execBin, flagBin = "/usr/bin/true", "/usr/bin/env"
 	nonExecBin := filepath.Join(binDir, "nonexec")
 	if err := os.WriteFile(nonExecBin, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write nonexec: %v", err)
@@ -559,7 +558,7 @@ func TestSweepInstallAndUninstallCLI(t *testing.T) {
 
 	deps := makeTestDeps(t, home, newFakeClock(1700000000), &fakeFetcher{})
 	deps.LaunchdRunner = runner
-	deps.ExecPath = func() (string, error) { return fakeBin, nil }
+	deps.ExecPath = func() (string, error) { return execBin, nil }
 	deps.UID = func() int { return 501 }
 
 	var out, errBuf bytes.Buffer
@@ -596,7 +595,7 @@ func TestSweepInstallAndUninstallCLI(t *testing.T) {
 	badCfgRunner := &fakeLaunchdRunner{}
 	badCfgDeps := makeTestDeps(t, badCfgHome, newFakeClock(1700000000), &fakeFetcher{})
 	badCfgDeps.LaunchdRunner = badCfgRunner
-	badCfgDeps.ExecPath = func() (string, error) { return fakeBin, nil }
+	badCfgDeps.ExecPath = func() (string, error) { return execBin, nil }
 	badCfgDeps.UID = func() int { return 501 }
 	out.Reset()
 	errBuf.Reset()
@@ -610,7 +609,7 @@ func TestSweepInstallAndUninstallCLI(t *testing.T) {
 	// JSON install with explicit --interval and --bin.
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"sweep", "install", "--interval", "90s", "--bin", fakeBin, "--json"}, &out, &errBuf, deps); code != ExitOK {
+	if code := Run([]string{"sweep", "install", "--interval", "90s", "--bin", flagBin, "--json"}, &out, &errBuf, deps); code != ExitOK {
 		t.Fatalf("sweep install --json: exit=%d stderr=%s", code, errBuf.String())
 	}
 	var instRec SweepInstallReceipt
@@ -623,6 +622,7 @@ func TestSweepInstallAndUninstallCLI(t *testing.T) {
 	}
 	if instRec.Schema != "doorman.sweep.install.v1" ||
 		instRec.Label != launchd.Label ||
+		instRec.BinaryPath != flagBin ||
 		instRec.PlistPath != wantPaths.PlistPath ||
 		instRec.LogPath != wantPaths.LogPath ||
 		instRec.IntervalSeconds != 90 ||

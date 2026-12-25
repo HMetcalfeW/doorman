@@ -40,6 +40,8 @@ const (
 	plistPathEnv            = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 	maxLaunchctlOutputBytes = 64 * 1024
 	maxErrorSnippetScalars  = 160
+	// macOS follows at most this many links in one path lookup.
+	maxLinkHops = 32
 )
 
 var (
@@ -289,7 +291,7 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 		return InstallResult{}, fmt.Errorf("%w: throttle interval must be >= 1", ErrInvalidConfig)
 	}
 
-	resolvedBin, err := validateExecutableBinary(opts.BinaryPath)
+	binPath, err := validateExecutableBinary(opts.BinaryPath)
 	if err != nil {
 		return InstallResult{}, err
 	}
@@ -308,7 +310,7 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 
 	plistBytes, err := RenderPlist(PlistConfig{
 		Label:            Label,
-		BinaryPath:       resolvedBin,
+		BinaryPath:       binPath,
 		Interval:         interval,
 		LogPath:          paths.LogPath,
 		HomeDir:          filepath.Clean(opts.HomeDir),
@@ -371,7 +373,7 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 		Label:           Label,
 		Domain:          domain,
 		Service:         service,
-		BinaryPath:      resolvedBin,
+		BinaryPath:      binPath,
 		PlistPath:       paths.PlistPath,
 		LogPath:         paths.LogPath,
 		StderrLogPath:   paths.StderrLogPath,
@@ -516,11 +518,17 @@ func writePlistString(buf *bytes.Buffer, indent, val string) {
 	buf.WriteString("</string>\n")
 }
 
+// validateExecutableBinary requires path to resolve to an executable regular
+// file that is not writableByOthers, over a route that passes verifyRoute. It
+// returns path itself: package managers keep a stable link to a versioned
+// directory that an upgrade deletes, so the resolved target must not be
+// recorded.
 func validateExecutableBinary(path string) (string, error) {
 	if err := validateSafeAbsPath(path, "binary path"); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrInvalidBinary, err)
 	}
-	resolved, err := filepath.EvalSymlinks(filepath.Clean(path))
+	cleaned := filepath.Clean(path)
+	resolved, err := filepath.EvalSymlinks(cleaned)
 	if err != nil {
 		return "", fmt.Errorf("%w: resolve %s: %v", ErrInvalidBinary, path, err)
 	}
@@ -534,7 +542,96 @@ func validateExecutableBinary(path string) (string, error) {
 	if info.Mode().Perm()&0o111 == 0 {
 		return "", fmt.Errorf("%w: %s is not executable", ErrInvalidBinary, resolved)
 	}
-	return filepath.Clean(resolved), nil
+	if writableByOthers(info) {
+		return "", fmt.Errorf("%w: %w", ErrInvalidBinary, errWritableByOthers(resolved))
+	}
+	if err := verifyRoute(cleaned); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrInvalidBinary, err)
+	}
+	return cleaned, nil
+}
+
+// writableByOthers reports whether the permission bits of info let other users
+// write to it. It reports true when the group of info cannot be read.
+func writableByOthers(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return !ok || modeWritableByOthers(info.Mode(), st.Gid)
+}
+
+// modeWritableByOthers trusts group write for wheel (0) and admin (80): admins
+// can already take over the machine, and Homebrew's directories are 0775 admin.
+func modeWritableByOthers(mode os.FileMode, gid uint32) bool {
+	perm := mode.Perm()
+	return perm&0o002 != 0 || (perm&0o020 != 0 && gid != 0 && gid != 80)
+}
+
+func errWritableByOthers(path string) error {
+	return fmt.Errorf("%w: %s is writable by other users; run chmod go-w on it", ErrInsecurePath, path)
+}
+
+// dirWritableByOthers applies writableByOthers to a directory on a route. It is a
+// variable so that tests can trust the shared directories that hold their
+// temporary directory.
+var dirWritableByOthers = func(_ string, info os.FileInfo) bool { return writableByOthers(info) }
+
+// verifyRoute looks up the absolute path one component at a time, through every
+// link target, and refuses any entry held in a directory that is
+// writableByOthers, so that another user cannot put something else where launchd
+// will look. The sticky bit and the owner of the entry do not excuse it: once a
+// cleanup deletes the entry, any user can create it again. Owners and ACLs are
+// not checked, because a Homebrew prefix on a shared Mac belongs to whoever
+// installed it. The permissions of the file reached are left to the caller.
+func verifyRoute(path string) error {
+	sep := string(filepath.Separator)
+	// dir is reached without links, so ".." can be taken from it lexically.
+	dir := sep
+	pending := strings.Split(path, sep)
+	hops := 0
+	for len(pending) > 0 {
+		name := pending[0]
+		pending = pending[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
+			continue
+		}
+		entry := filepath.Join(dir, name)
+		info, err := os.Lstat(entry)
+		if err != nil {
+			return fmt.Errorf("lstat %s: %w", entry, err)
+		}
+		dirInfo, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("lstat %s: %w", dir, err)
+		}
+		if dirWritableByOthers(dir, dirInfo) {
+			// A sticky directory such as /tmp is meant to stay writable, so the
+			// fix is another path, not another mode.
+			if dirInfo.Mode()&os.ModeSticky != 0 {
+				return fmt.Errorf("%w: %s is in %s, which other users can write to; use a path that does not go through that directory",
+					ErrInsecurePath, entry, dir)
+			}
+			return errWritableByOthers(dir)
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			dir = entry
+			continue
+		}
+		if hops++; hops > maxLinkHops {
+			return fmt.Errorf("more than %d links in %s", maxLinkHops, path)
+		}
+		target, err := os.Readlink(entry)
+		if err != nil {
+			return fmt.Errorf("readlink %s: %w", entry, err)
+		}
+		if filepath.IsAbs(target) {
+			dir = sep
+		}
+		pending = append(strings.Split(target, sep), pending...)
+	}
+	return nil
 }
 
 func verifyHomeDirAndAncestors(homeDir string) error {

@@ -4,12 +4,17 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
+# A release needs a passed run of its commit, so each commit of main has its own
+# group and a later merge cancels nothing. A called workflow sees the caller's name
+# and ref: with the name in the group, a release run and the CI run of a push do not
+# cancel each other.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,6 +26,8 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The snapshot release reads the tags.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Set up Go
@@ -55,3 +62,17 @@ jobs:
 
       - name: Verify external-v1 corpus checksums
         run: (cd testdata/external-v1 && shasum -a 256 -c SHA256SUMS)
+
+      - name: Check release config
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.6
+          args: check
+
+      # Builds the archives and the cask, and publishes nothing. Signing is skipped:
+      # it needs the identity of the release workflow.
+      - name: Snapshot release
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.6
+          args: release --snapshot --clean --skip=sign

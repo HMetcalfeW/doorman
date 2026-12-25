@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  # For a tag whose own run could not publish it: runs the workflow of main.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to publish
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+      # cosign asks for the identity that it signs with.
+      id-token: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) }}
+
+      # An older tag would move Homebrew back, and a run of another ref would sign with
+      # an identity that the README's `cosign verify-blob` refuses. The ci job does not
+      # show that the commit passed CI on main: a manual run tests main as it is now,
+      # and a tag can be pushed on any commit.
+      - name: Check that this run may publish the tag
+        run: |
+          refuse() {
+            echo "::error::$1"
+            exit 1
+          }
+          if [ "$GITHUB_REF" != refs/heads/main ] && [ "$GITHUB_REF" != "refs/tags/$TAG" ]; then
+            refuse "This run is of $GITHUB_REF. Start it from main: gh workflow run release.yml -f tag=$TAG"
+          fi
+          newest=$(git -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | sed -n 1p)
+          if [ "$TAG" != "$newest" ]; then
+            refuse "Only the newest tag, '$newest', can be published, not '$TAG'. Publish that one, or tag a new version"
+          fi
+          # An empty list is not an error: it is what the first release finds.
+          published=$(gh release list --limit 100 --json tagName --jq '.[].tagName') ||
+            refuse "Could not list the releases. Re-run the job"
+          if grep -qxF -- "$TAG" <<<"$published"; then
+            refuse "$TAG has a release already. Tag a new version, or first delete the release if it is a draft of a failed run"
+          fi
+          commit=$(git rev-parse HEAD)
+          tested=$(gh run list --workflow ci.yml --branch main --event push --status success \
+            --commit "$commit" --json databaseId --jq length) ||
+            refuse "Could not list the CI runs. Re-run the job"
+          if ! [[ $tested =~ ^[1-9][0-9]*$ ]]; then
+            refuse "CI has not passed on main for $commit. If it is still running, re-run this job once it has passed. Else tag a commit of main that passed"
+          fi
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+
+      # GoReleaser pushes the cask after the release is public, so a missing or
+      # refused app has to stop the job here.
+      - name: Get a token for the Homebrew tap
+        id: tap
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.HOMEBREW_APP_CLIENT_ID }}
+          private-key: ${{ secrets.HOMEBREW_APP_PRIVATE_KEY }}
+          owner: HMetcalfeW
+          repositories: homebrew-tap
+          permission-contents: write
+
+      # No caches: any run on main, with its third-party code, can write what this job
+      # would build into the signed release.
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version: v2.20.6
+          args: release --clean
+        env:
+          # The tag that was checked: of two on one commit GoReleaser may pick the other.
+          GORELEASER_CURRENT_TAG: ${{ inputs.tag || github.ref_name }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ steps.tap.outputs.token }}
