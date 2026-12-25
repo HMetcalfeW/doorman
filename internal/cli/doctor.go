@@ -48,16 +48,15 @@ func runDoctor(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	hostFlag := fs.String("host", config.DefaultHost, "GitHub host")
-	repoFlag := fs.String("repo", "", "Optional OWNER/REPO to probe")
-	prFlag := fs.String("pr", "", "Optional pull request number (requires --repo)")
-	configFlag := fs.String("config", "", "Explicit user config path under ~/.config/doorman/")
-	jsonFlag := fs.Bool("json", false, "Emit JSON report")
-	requireBellhopFlag := fs.Bool("require-bellhop", false, "Fail if Bellhop external.sock is unreachable")
+	hostFlag := fs.String("host", config.DefaultHost, "GitHub host; only github.com is supported")
+	repoFlag := fs.String("repo", "", "Repository to probe as OWNER/REPO (optional)")
+	prFlag := fs.String("pr", "", "Open pull request to probe (optional; requires --repo)")
+	configFlag := fs.String("config", "", "Absolute path to a config file inside ~/.config/doorman/; empty loads config.json there")
+	jsonFlag := fs.Bool("json", false, "Emit a JSON report")
+	requireBellhopFlag := fs.Bool("require-bellhop", false, "Fail if Bellhop's external.sock is unreachable")
 
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "doorman doctor: %v\n", err)
-		return ExitPolicyError
+	if code, done := parseFlags(fs, args, stdout, stderr); done {
+		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "doorman doctor: unexpected positional arguments: %v\n", fs.Args())
