@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -51,6 +52,284 @@ func makeFakeExecutable(t *testing.T, dir, name string) string {
 		t.Fatalf("write fake binary: %v", err)
 	}
 	return p
+}
+
+// plistBinary returns ProgramArguments[0] of the plist at path.
+func plistBinary(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read plist: %v", err)
+	}
+	args, ok := parsePlistDict(t, raw)["ProgramArguments"].([]any)
+	if !ok || len(args) == 0 {
+		t.Fatalf("plist has no ProgramArguments: %s", raw)
+	}
+	bin, ok := args[0].(string)
+	if !ok {
+		t.Fatalf("ProgramArguments[0] = %#v, want a string", args[0])
+	}
+	return bin
+}
+
+func mustMkdir(t *testing.T, dir string, mode os.FileMode) string {
+	t.Helper()
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	// Chmod, not the Mkdir mode, so the umask cannot narrow the permissions.
+	if err := os.Chmod(dir, mode); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+	return dir
+}
+
+func mustSymlink(t *testing.T, target, link string) string {
+	t.Helper()
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	return link
+}
+
+// Not parallel: it runs a script it has just written, and on Linux a fork in
+// another test while the file is open for writing fails the exec with ETXTBSY.
+func TestInstalledPathSurvivesUpgrade(t *testing.T) {
+	root := t.TempDir()
+	home := mustMkdir(t, filepath.Join(root, "home"), 0o700)
+	bin := mustMkdir(t, filepath.Join(root, "bin"), 0o775)
+	cask := mustMkdir(t, filepath.Join(root, "Caskroom"), 0o755)
+
+	release := func(version string) string {
+		dir := mustMkdir(t, filepath.Join(cask, version), 0o755)
+		p := filepath.Join(dir, "doorman")
+		if err := os.WriteFile(p, []byte("#!/bin/sh\necho "+version+"\n"), 0o755); err != nil {
+			t.Fatalf("write fake binary: %v", err)
+		}
+		return p
+	}
+	oldBin := release("old")
+	link := mustSymlink(t, oldBin, filepath.Join(bin, "doorman"))
+
+	res, err := Install(context.Background(), InstallOptions{
+		HomeDir: home, BinaryPath: link, UID: 501, Runner: &fakeRunner{},
+	})
+	if err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+
+	newBin := release("new")
+	if err := os.Remove(link); err != nil {
+		t.Fatalf("remove link: %v", err)
+	}
+	mustSymlink(t, newBin, link)
+	if err := os.RemoveAll(filepath.Dir(oldBin)); err != nil {
+		t.Fatalf("remove old version: %v", err)
+	}
+
+	recorded := plistBinary(t, res.PlistPath)
+	if recorded != link || res.BinaryPath != link {
+		t.Fatalf("recorded plist=%q result=%q, want %q", recorded, res.BinaryPath, link)
+	}
+	out, err := exec.Command(recorded).Output()
+	if err != nil {
+		t.Fatalf("run recorded path after upgrade: %v", err)
+	}
+	if got := strings.TrimSpace(string(out)); got != "new" {
+		t.Errorf("recorded path ran version %q, want new", got)
+	}
+}
+
+// linkChain returns the last of n links that lead, one to the next, to a binary.
+func linkChain(t *testing.T, root string, n int) string {
+	t.Helper()
+	path := makeFakeExecutable(t, root, "doorman")
+	for i := range n {
+		path = mustSymlink(t, path, filepath.Join(root, "link"+strconv.Itoa(i)))
+	}
+	return path
+}
+
+func TestInstallBinaryPathChecks(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		// setup builds the binary under root, which contains no symlinks.
+		setup   func(t *testing.T, root string) string
+		wantErr []error
+	}{
+		{
+			name: "link in a group-writable directory",
+			setup: func(t *testing.T, root string) string {
+				target := makeFakeExecutable(t, root, "doorman")
+				dir := mustMkdir(t, filepath.Join(root, "bin"), 0o775)
+				return mustSymlink(t, target, filepath.Join(dir, "doorman"))
+			},
+		},
+		{
+			name: "unlinked file in a world-writable directory",
+			setup: func(t *testing.T, root string) string {
+				dir := mustMkdir(t, filepath.Join(root, "bin"), 0o777)
+				return makeFakeExecutable(t, dir, "doorman")
+			},
+		},
+		{
+			name: "dangling link",
+			setup: func(t *testing.T, root string) string {
+				return mustSymlink(t, filepath.Join(root, "gone"), filepath.Join(root, "doorman"))
+			},
+			wantErr: []error{ErrInvalidBinary},
+		},
+		{
+			name: "link to a non-executable file",
+			setup: func(t *testing.T, root string) string {
+				target := filepath.Join(root, "data")
+				if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+					t.Fatalf("write: %v", err)
+				}
+				return mustSymlink(t, target, filepath.Join(root, "doorman"))
+			},
+			wantErr: []error{ErrInvalidBinary},
+		},
+		{
+			name: "link to a directory",
+			setup: func(t *testing.T, root string) string {
+				dir := mustMkdir(t, filepath.Join(root, "dir"), 0o755)
+				return mustSymlink(t, dir, filepath.Join(root, "doorman"))
+			},
+			wantErr: []error{ErrInvalidBinary},
+		},
+		{
+			name: "link in a world-writable directory",
+			setup: func(t *testing.T, root string) string {
+				target := makeFakeExecutable(t, root, "doorman")
+				dir := mustMkdir(t, filepath.Join(root, "bin"), 0o777)
+				return mustSymlink(t, target, filepath.Join(dir, "doorman"))
+			},
+			wantErr: []error{ErrInvalidBinary, ErrInsecurePath},
+		},
+		{
+			name: "link in a sticky world-writable directory",
+			setup: func(t *testing.T, root string) string {
+				target := makeFakeExecutable(t, root, "doorman")
+				dir := mustMkdir(t, filepath.Join(root, "bin"), os.ModeSticky|0o777)
+				return mustSymlink(t, target, filepath.Join(dir, "doorman"))
+			},
+			wantErr: []error{ErrInvalidBinary, ErrInsecurePath},
+		},
+		{
+			// Each ".." is right only from the directory the links lead to.
+			name: "chain of relative targets through a linked directory",
+			setup: func(t *testing.T, root string) string {
+				deep := mustMkdir(t, filepath.Join(root, "deep"), 0o755)
+				nest := mustMkdir(t, filepath.Join(deep, "nest"), 0o755)
+				makeFakeExecutable(t, deep, "real")
+				mustSymlink(t, "../real", filepath.Join(nest, "doorman"))
+				bin := mustMkdir(t, filepath.Join(root, "bin"), 0o775)
+				current := mustSymlink(t, "../deep/nest", filepath.Join(bin, "current"))
+				return filepath.Join(current, "doorman")
+			},
+		},
+		{
+			name: "link below a sticky world-writable directory",
+			setup: func(t *testing.T, root string) string {
+				shared := mustMkdir(t, filepath.Join(root, "tmp"), os.ModeSticky|0o777)
+				dir := mustMkdir(t, filepath.Join(shared, "own"), 0o700)
+				target := makeFakeExecutable(t, dir, "real")
+				return mustSymlink(t, target, filepath.Join(dir, "doorman"))
+			},
+		},
+		{
+			name: "parent directory linked from a world-writable directory",
+			setup: func(t *testing.T, root string) string {
+				safe := mustMkdir(t, filepath.Join(root, "safe"), 0o755)
+				makeFakeExecutable(t, safe, "doorman")
+				shared := mustMkdir(t, filepath.Join(root, "shared"), 0o777)
+				current := mustSymlink(t, safe, filepath.Join(shared, "current"))
+				return filepath.Join(current, "doorman")
+			},
+			wantErr: []error{ErrInvalidBinary, ErrInsecurePath},
+		},
+		{
+			name: "chain through a link in a world-writable directory",
+			setup: func(t *testing.T, root string) string {
+				safe := mustMkdir(t, filepath.Join(root, "safe"), 0o755)
+				target := makeFakeExecutable(t, safe, "doorman")
+				shared := mustMkdir(t, filepath.Join(root, "shared"), 0o777)
+				middle := mustSymlink(t, target, filepath.Join(shared, "doorman"))
+				bin := mustMkdir(t, filepath.Join(root, "bin"), 0o755)
+				return mustSymlink(t, middle, filepath.Join(bin, "doorman"))
+			},
+			wantErr: []error{ErrInvalidBinary, ErrInsecurePath},
+		},
+		{
+			name: "target below a world-writable directory without the sticky bit",
+			setup: func(t *testing.T, root string) string {
+				open := mustMkdir(t, filepath.Join(root, "open"), 0o777)
+				sub := mustMkdir(t, filepath.Join(open, "sub"), 0o755)
+				makeFakeExecutable(t, sub, "doorman")
+				bin := mustMkdir(t, filepath.Join(root, "bin"), 0o755)
+				return mustSymlink(t, "../open/sub/doorman", filepath.Join(bin, "doorman"))
+			},
+			wantErr: []error{ErrInvalidBinary, ErrInsecurePath},
+		},
+		{
+			name: "as many links as macOS follows",
+			setup: func(t *testing.T, root string) string {
+				return linkChain(t, root, maxLinkHops)
+			},
+		},
+		{
+			name: "more links than macOS follows",
+			setup: func(t *testing.T, root string) string {
+				return linkChain(t, root, maxLinkHops+1)
+			},
+			wantErr: []error{ErrInvalidBinary},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatalf("EvalSymlinks: %v", err)
+			}
+			home := mustMkdir(t, filepath.Join(root, "home"), 0o700)
+			binPath := tc.setup(t, root)
+			runner := &fakeRunner{}
+
+			res, err := Install(context.Background(), InstallOptions{
+				HomeDir: home, BinaryPath: binPath, UID: 501, Runner: runner,
+			})
+
+			if tc.wantErr == nil {
+				if err != nil {
+					t.Fatalf("Install: %v", err)
+				}
+				if res.BinaryPath != binPath {
+					t.Errorf("BinaryPath = %q, want %q", res.BinaryPath, binPath)
+				}
+				return
+			}
+			for _, want := range tc.wantErr {
+				if !errors.Is(err, want) {
+					t.Errorf("Install: got %v, want %v", err, want)
+				}
+			}
+			if len(runner.calls) != 0 {
+				t.Errorf("refused binary must not invoke launchctl, got %+v", runner.calls)
+			}
+			paths, err := Paths(home)
+			if err != nil {
+				t.Fatalf("Paths: %v", err)
+			}
+			if _, err := os.Lstat(paths.PlistPath); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("refused binary must leave no plist, got err=%v", err)
+			}
+		})
+	}
 }
 
 // parsePlistDict parses a flat/nested Apple plist <dict> into a Go map for test assertions.
@@ -450,9 +729,11 @@ func TestInstallAndUninstallLifecycle(t *testing.T) {
 			t.Fatalf("unexpected InstallResult: %+v", res)
 		}
 
-		resolvedWant, _ := filepath.EvalSymlinks(realBin)
-		if res.BinaryPath != filepath.Clean(resolvedWant) {
-			t.Errorf("BinaryPath = %q, want %q", res.BinaryPath, resolvedWant)
+		if res.BinaryPath != symBin {
+			t.Errorf("BinaryPath = %q, want the link path %q", res.BinaryPath, symBin)
+		}
+		if got := plistBinary(t, res.PlistPath); got != symBin {
+			t.Errorf("ProgramArguments[0] = %q, want the link path %q", got, symBin)
 		}
 		if len(runner.calls) != 2 ||
 			!reflect.DeepEqual(runner.calls[0].args, []string{"bootout", "gui/501/dev.doorman.sweep"}) ||

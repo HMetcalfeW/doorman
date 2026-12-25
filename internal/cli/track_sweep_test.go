@@ -607,10 +607,14 @@ func TestSweepInstallAndUninstallCLI(t *testing.T) {
 		t.Fatalf("invalid config.json sweep install must not invoke launchctl, got %+v", badCfgRunner.calls)
 	}
 
-	// JSON install with explicit --interval and --bin.
+	// JSON install with explicit --interval and a symlinked --bin.
+	linkBin := filepath.Join(binDir, "doorman-link")
+	if err := os.Symlink(fakeBin, linkBin); err != nil {
+		t.Fatalf("symlink fake binary: %v", err)
+	}
 	out.Reset()
 	errBuf.Reset()
-	if code := Run([]string{"sweep", "install", "--interval", "90s", "--bin", fakeBin, "--json"}, &out, &errBuf, deps); code != ExitOK {
+	if code := Run([]string{"sweep", "install", "--interval", "90s", "--bin", linkBin, "--json"}, &out, &errBuf, deps); code != ExitOK {
 		t.Fatalf("sweep install --json: exit=%d stderr=%s", code, errBuf.String())
 	}
 	var instRec SweepInstallReceipt
@@ -623,6 +627,7 @@ func TestSweepInstallAndUninstallCLI(t *testing.T) {
 	}
 	if instRec.Schema != "doorman.sweep.install.v1" ||
 		instRec.Label != launchd.Label ||
+		instRec.BinaryPath != linkBin ||
 		instRec.PlistPath != wantPaths.PlistPath ||
 		instRec.LogPath != wantPaths.LogPath ||
 		instRec.IntervalSeconds != 90 ||

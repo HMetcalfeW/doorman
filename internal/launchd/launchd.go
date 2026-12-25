@@ -40,6 +40,8 @@ const (
 	plistPathEnv            = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 	maxLaunchctlOutputBytes = 64 * 1024
 	maxErrorSnippetScalars  = 160
+	// macOS follows at most this many links in one path lookup.
+	maxLinkHops = 32
 )
 
 var (
@@ -289,7 +291,7 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 		return InstallResult{}, fmt.Errorf("%w: throttle interval must be >= 1", ErrInvalidConfig)
 	}
 
-	resolvedBin, err := validateExecutableBinary(opts.BinaryPath)
+	binPath, err := validateExecutableBinary(opts.BinaryPath)
 	if err != nil {
 		return InstallResult{}, err
 	}
@@ -308,7 +310,7 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 
 	plistBytes, err := RenderPlist(PlistConfig{
 		Label:            Label,
-		BinaryPath:       resolvedBin,
+		BinaryPath:       binPath,
 		Interval:         interval,
 		LogPath:          paths.LogPath,
 		HomeDir:          filepath.Clean(opts.HomeDir),
@@ -371,7 +373,7 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 		Label:           Label,
 		Domain:          domain,
 		Service:         service,
-		BinaryPath:      resolvedBin,
+		BinaryPath:      binPath,
 		PlistPath:       paths.PlistPath,
 		LogPath:         paths.LogPath,
 		StderrLogPath:   paths.StderrLogPath,
@@ -516,11 +518,15 @@ func writePlistString(buf *bytes.Buffer, indent, val string) {
 	buf.WriteString("</string>\n")
 }
 
+// validateExecutableBinary checks the file path resolves to, but returns path
+// itself: package managers keep a stable link to a versioned directory that an
+// upgrade deletes, so the resolved target must not be recorded.
 func validateExecutableBinary(path string) (string, error) {
 	if err := validateSafeAbsPath(path, "binary path"); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrInvalidBinary, err)
 	}
-	resolved, err := filepath.EvalSymlinks(filepath.Clean(path))
+	cleaned := filepath.Clean(path)
+	resolved, err := filepath.EvalSymlinks(cleaned)
 	if err != nil {
 		return "", fmt.Errorf("%w: resolve %s: %v", ErrInvalidBinary, path, err)
 	}
@@ -534,7 +540,65 @@ func validateExecutableBinary(path string) (string, error) {
 	if info.Mode().Perm()&0o111 == 0 {
 		return "", fmt.Errorf("%w: %s is not executable", ErrInvalidBinary, resolved)
 	}
-	return filepath.Clean(resolved), nil
+	if resolved != cleaned {
+		if err := verifyLinkRoute(cleaned); err != nil {
+			return "", fmt.Errorf("%w: %w", ErrInvalidBinary, err)
+		}
+	}
+	return cleaned, nil
+}
+
+// verifyLinkRoute looks up the absolute path one component at a time, through
+// every link target, and refuses any step at which another local user could
+// repoint what launchd runs: a link in a world-writable directory, or any entry
+// of one without the sticky bit. Group-writable stays allowed: Homebrew's bin
+// directory is 0775.
+func verifyLinkRoute(path string) error {
+	sep := string(filepath.Separator)
+	// dir is reached without links, so ".." can be taken from it lexically.
+	dir := sep
+	pending := strings.Split(path, sep)
+	hops := 0
+	for len(pending) > 0 {
+		name := pending[0]
+		pending = pending[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			dir = filepath.Dir(dir)
+			continue
+		}
+		entry := filepath.Join(dir, name)
+		info, err := os.Lstat(entry)
+		if err != nil {
+			return fmt.Errorf("lstat %s: %w", entry, err)
+		}
+		dirInfo, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("lstat %s: %w", dir, err)
+		}
+		isLink := info.Mode()&os.ModeSymlink != 0
+		if dirInfo.Mode().Perm()&0o002 != 0 && (isLink || dirInfo.Mode()&os.ModeSticky == 0) {
+			return fmt.Errorf("%w: %s is world-writable", ErrInsecurePath, dir)
+		}
+		if !isLink {
+			dir = entry
+			continue
+		}
+		if hops++; hops > maxLinkHops {
+			return fmt.Errorf("more than %d links in %s", maxLinkHops, path)
+		}
+		target, err := os.Readlink(entry)
+		if err != nil {
+			return fmt.Errorf("readlink %s: %w", entry, err)
+		}
+		if filepath.IsAbs(target) {
+			dir = sep
+		}
+		pending = append(strings.Split(target, sep), pending...)
+	}
+	return nil
 }
 
 func verifyHomeDirAndAncestors(homeDir string) error {
