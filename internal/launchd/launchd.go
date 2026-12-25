@@ -519,10 +519,8 @@ func writePlistString(buf *bytes.Buffer, indent, val string) {
 }
 
 // validateExecutableBinary requires path to resolve to an executable regular
-// file that is not writableByOthers, over a route that passes verifyRoute. The
-// directory directly holding that file must not be writableByOthers even when
-// sticky, because another user could create the file again once it is deleted.
-// It returns path itself: package managers keep a stable link to a versioned
+// file that is not writableByOthers, over a route that passes verifyRoute. It
+// returns path itself: package managers keep a stable link to a versioned
 // directory that an upgrade deletes, so the resolved target must not be
 // recorded.
 func validateExecutableBinary(path string) (string, error) {
@@ -550,15 +548,6 @@ func validateExecutableBinary(path string) (string, error) {
 	if err := verifyRoute(cleaned); err != nil {
 		return "", fmt.Errorf("%w: %w", ErrInvalidBinary, err)
 	}
-	parent := filepath.Dir(resolved)
-	parentInfo, err := os.Stat(parent)
-	if err != nil {
-		return "", fmt.Errorf("%w: stat %s: %v", ErrInvalidBinary, parent, err)
-	}
-	if writableByOthers(parentInfo) {
-		return "", fmt.Errorf("%w: %w: %s is directly in %s, which other users can write to; move it into a directory only you can write to",
-			ErrInvalidBinary, ErrInsecurePath, resolved, parent)
-	}
 	return cleaned, nil
 }
 
@@ -580,23 +569,18 @@ func errWritableByOthers(path string) error {
 	return fmt.Errorf("%w: %s is writable by other users; run chmod go-w on it", ErrInsecurePath, path)
 }
 
-// currentUID is a variable so that tests can stand in for another user.
-var currentUID = os.Getuid
-
-// ownedBySelfOrRoot reports whether info belongs to the current user or root.
-// It reports false when the owner of info cannot be read.
-func ownedBySelfOrRoot(info os.FileInfo) bool {
-	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && (st.Uid == 0 || int(st.Uid) == currentUID())
-}
+// dirWritableByOthers applies writableByOthers to a directory on a route. It is a
+// variable so that tests can trust the shared directories that hold their
+// temporary directory.
+var dirWritableByOthers = func(_ string, info os.FileInfo) bool { return writableByOthers(info) }
 
 // verifyRoute looks up the absolute path one component at a time, through every
-// link target. In a directory that is writableByOthers it refuses a link, and
-// refuses any other entry unless the directory is sticky and the entry belongs
-// to the current user or root, because otherwise another user could replace or
-// change that entry and so change what launchd runs. The owners of other
-// entries, and of the sticky directory itself, are not checked. ACLs are not
-// checked, and neither are the permissions of the file reached.
+// link target, and refuses any entry held in a directory that is
+// writableByOthers, so that another user cannot put something else where launchd
+// will look. The sticky bit and the owner of the entry do not excuse it: once a
+// cleanup deletes the entry, any user can create it again. Owners and ACLs are
+// not checked, because a Homebrew prefix on a shared Mac belongs to whoever
+// installed it. The permissions of the file reached are left to the caller.
 func verifyRoute(path string) error {
 	sep := string(filepath.Separator)
 	// dir is reached without links, so ".." can be taken from it lexically.
@@ -622,22 +606,16 @@ func verifyRoute(path string) error {
 		if err != nil {
 			return fmt.Errorf("lstat %s: %w", dir, err)
 		}
-		isLink := info.Mode()&os.ModeSymlink != 0
-		if writableByOthers(dirInfo) {
-			switch {
-			case dirInfo.Mode()&os.ModeSticky == 0:
-				return errWritableByOthers(dir)
+		if dirWritableByOthers(dir, dirInfo) {
 			// A sticky directory such as /tmp is meant to stay writable, so the
 			// fix is another path, not another mode.
-			case isLink:
-				return fmt.Errorf("%w: %s is a link in %s, which other users can write to; use a path that does not go through that directory",
-					ErrInsecurePath, entry, dir)
-			case !ownedBySelfOrRoot(info):
-				return fmt.Errorf("%w: %s is owned by another user and is in %s, which other users can write to; use a copy in a directory only you can write to",
+			if dirInfo.Mode()&os.ModeSticky != 0 {
+				return fmt.Errorf("%w: %s is in %s, which other users can write to; use a path that does not go through that directory",
 					ErrInsecurePath, entry, dir)
 			}
+			return errWritableByOthers(dir)
 		}
-		if !isLink {
+		if info.Mode()&os.ModeSymlink == 0 {
 			dir = entry
 			continue
 		}
