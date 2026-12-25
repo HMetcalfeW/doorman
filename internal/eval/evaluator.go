@@ -217,6 +217,7 @@ func EvaluateStageA(in EvalInput) StageAResult {
 		pendingBlockers = append(pendingBlockers, "mergeable_unknown")
 	}
 	if len(pendingBlockers) > 0 {
+		pendingBlockers = append(pendingBlockers, revRes.EarlierCommitChanges...)
 		res.Outcome = OutcomePending
 		res.SemanticState = SemanticPending
 		res.CanonicalReasonKey = string(SemanticPending)
@@ -234,11 +235,7 @@ func EvaluateStageA(in EvalInput) StageAResult {
 
 	// Review phase terminates here without enforcing merge-time readiness.
 	if in.Phase == PhaseReview {
-		res.Outcome = OutcomeReviewPassed
-		res.SemanticState = SemanticReviewPassed
-		res.CanonicalReasonKey = string(SemanticReviewPassed)
-		res.BlockedBy = []string{}
-		return res
+		return passResult(res, OutcomeReviewPassed, SemanticReviewPassed, revRes.EarlierCommitChanges)
 	}
 
 	// Merge phase evaluation.
@@ -281,11 +278,7 @@ func EvaluateStageA(in EvalInput) StageAResult {
 			if msRes.Advisory {
 				res.AdvisorySignal = true
 			}
-			res.Outcome = OutcomeReadyToMerge
-			res.SemanticState = SemanticReadyToMerge
-			res.CanonicalReasonKey = string(SemanticReadyToMerge)
-			res.BlockedBy = []string{}
-			return res
+			return passResult(res, OutcomeReadyToMerge, SemanticReadyToMerge, revRes.EarlierCommitChanges)
 		}
 		return humanGateResult(res, in.ExitOnHumanGate, SemanticAwaitingMergeSignal, []string{"merge_signal:" + string(policy.MergeSignal.Mode)})
 	}
@@ -295,6 +288,23 @@ func EvaluateStageA(in EvalInput) StageAResult {
 	res.SemanticState = SemanticPending
 	res.CanonicalReasonKey = "pending:inconsistent_state"
 	res.BlockedBy = []string{"inconsistent_merge_state:" + snap.MergeStateStatus}
+	return res
+}
+
+// passResult reports a pass, unless a change request on an earlier commit is
+// still outstanding and holds the verdict at pending.
+func passResult(res StageAResult, outcome Outcome, semantic SemanticState, earlierCommitChanges []string) StageAResult {
+	if len(earlierCommitChanges) > 0 {
+		res.Outcome = OutcomePending
+		res.SemanticState = SemanticPending
+		res.CanonicalReasonKey = "pending:changes_requested_earlier_commit"
+		res.BlockedBy = earlierCommitChanges
+		return res
+	}
+	res.Outcome = outcome
+	res.SemanticState = semantic
+	res.CanonicalReasonKey = string(semantic)
+	res.BlockedBy = []string{}
 	return res
 }
 
