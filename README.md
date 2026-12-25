@@ -153,7 +153,9 @@ Doorman reads your policy from `~/.config/doorman/config.json`. The file is opti
 - **No reviewer or score is checked**, unless the base branch's [`.doorman.json`](#repository-file-doormanjson) adds a reviewer.
 - No merge signal is required, the grace period is 45 seconds and the settle window is 15 seconds.
 
-A pass still needs no unresolved review thread and no outstanding change request from a maintainer, as well as the checks and, in the `merge` phase, GitHub's own merge requirements.
+A pass still needs no unresolved review thread and no change request from a maintainer on the current head, as well as the checks and, in the `merge` phase, GitHub's own merge requirements.
+
+**A change request left on an earlier commit does not block the `review` phase**, so a push can turn `changes_requested` into `review_passed`. The `merge` phase stays `pending` for it only while GitHub still reports changes requested.
 
 ### Top-level keys
 
@@ -240,11 +242,11 @@ Satisfied when that account's **latest** PR conversation comment contains exactl
 - **The PR author is not excluded.** If the configured account opened the PR, its own comment can satisfy the reviewer.
 - `score` must be a plain decimal such as `92` or `92.5`.
 - A `pending_block_regex` match for the head keeps the reviewer pending, even if the comment also has a score.
-- A low or malformed score, two score blocks for the head, a comment edited by another account, an edited comment left without any score block, or a deleted comment all give `changes_requested`.
+- A low or malformed score, two score blocks for the head, a comment edited by another account, an edited comment left without any score block, or a comment from the account deleted after its latest one was posted all give `changes_requested`. A newer score comment clears a deletion.
 
 ### Merge signal
 
-`merge_signal` applies only to the `merge` phase.
+The signal is required only in the `merge` phase. A change request on the current head from an account in `allowed_actors`, other than the PR author, blocks both phases.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
