@@ -946,6 +946,13 @@ func evaluateActionableChangesRequested(
 		}
 	}
 
+	dismissedReviewIDs := make(map[uint64]bool)
+	for _, r := range snap.Reviews {
+		if r.State == "DISMISSED" {
+			dismissedReviewIDs[r.FullDatabaseID] = true
+		}
+	}
+
 	allKeys := make(map[actorKey]struct{}, len(latestLiveByActor)+len(latestGHByActor))
 	for k := range latestLiveByActor {
 		allKeys[k] = struct{}{}
@@ -969,6 +976,12 @@ func evaluateActionableChangesRequested(
 		var candidate *Review
 		if livePtr != nil && livePtr.State == "CHANGES_REQUESTED" {
 			candidate = livePtr
+			// The newer request speaks for the actor, unless it is one that
+			// Reviews already shows dismissed.
+			if ghPtr != nil && ghPtr.State == "CHANGES_REQUESTED" && !dismissedReviewIDs[ghPtr.FullDatabaseID] &&
+				compareReviewOrder(ghPtr.SubmittedAtUnix, ghPtr.FullDatabaseID, livePtr.SubmittedAtUnix, livePtr.FullDatabaseID) > 0 {
+				candidate = ghPtr
+			}
 		} else if ghPtr != nil && ghPtr.State == "CHANGES_REQUESTED" {
 			if livePtr != nil && livePtr.State == "APPROVED" &&
 				livePtr.CommitOID == in.ExpectedHead &&

@@ -155,7 +155,7 @@ Doorman reads your policy from `~/.config/doorman/config.json`. The file is opti
 
 A pass still needs no unresolved review thread and no change request from a maintainer on the current head, as well as the checks and, in the `merge` phase, GitHub's own merge requirements.
 
-**A push does not clear a change request.** When the latest approving or change-requesting review from a maintainer, a configured reviewer or an allowed actor is a change request on an earlier commit, neither phase passes: a verdict that would have passed is `pending`, with `changes_requested_earlier_commit:LOGIN` in `blocked_by`. It clears when that account approves afterwards or the request is dismissed; a later comment does not clear it. The PR author is excluded as for a change request on the head, and other outcomes are unaffected.
+**A push does not clear a change request.** When the latest approving or change-requesting review from a maintainer, a configured reviewer or an allowed actor is a change request on an earlier commit, neither phase passes: a verdict that would have passed is `pending`, with `changes_requested_earlier_commit:LOGIN` in `blocked_by`. It clears when that account approves afterwards, or when that account's latest approval or change request is dismissed, which also clears its older requests; a later comment does not clear it. The PR author is excluded as for a change request on the head, and other outcomes are unaffected.
 
 ### Top-level keys
 

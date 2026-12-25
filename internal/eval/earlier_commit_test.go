@@ -276,6 +276,110 @@ func TestEarlierCommitChangeRequestHoldsPass(t *testing.T) {
 	}
 }
 
+func TestNewerChangeRequestSpeaksForActor(t *testing.T) {
+	t.Parallel()
+
+	request := func(id uint64, commit string, at int64) Review {
+		return reviewBy(maintainerActor(), id, "CHANGES_REQUESTED", commit, at)
+	}
+	dismissed := func(r Review) Review {
+		r.State = "DISMISSED"
+		return r
+	}
+	between := dismissed(request(501, testOtherOID, earlierAt+50))
+	onHead := request(502, testHeadOID, laterAt)
+	onSecondCommit := request(502, testMergeOID, laterAt)
+
+	cases := []struct {
+		name    string
+		reviews []Review
+		latest  []Review
+		want    Outcome // empty means the phase passes
+	}{
+		{
+			name:    "newer head request only in latest",
+			reviews: []Review{earlierRequest()},
+			latest:  []Review{onHead},
+			want:    OutcomeChangesRequested,
+		},
+		{
+			name:    "newer head request only in latest after a dismissal",
+			reviews: []Review{earlierRequest(), between},
+			latest:  []Review{onHead},
+			want:    OutcomeChangesRequested,
+		},
+		{
+			name:    "newer earlier-commit request only in latest after a dismissal",
+			reviews: []Review{earlierRequest(), between},
+			latest:  []Review{onSecondCommit},
+			want:    OutcomePending,
+		},
+		{
+			name:    "newer earlier-commit request in latest replaces an older head request",
+			reviews: []Review{request(500, testHeadOID, earlierAt)},
+			latest:  []Review{onSecondCommit},
+			want:    OutcomePending,
+		},
+		{
+			name:    "older request in latest does not replace a newer head request",
+			reviews: []Review{onHead},
+			latest:  []Review{earlierRequest()},
+			want:    OutcomeChangesRequested,
+		},
+		{
+			name:    "newer request live in latest and dismissed in reviews after an older one",
+			reviews: []Review{earlierRequest(), dismissed(onHead)},
+			latest:  []Review{onHead},
+		},
+		{
+			name:    "only head request live in latest and dismissed in reviews",
+			reviews: []Review{dismissed(onHead)},
+			latest:  []Review{onHead},
+			want:    OutcomeChangesRequested,
+		},
+		{
+			name:    "earlier-commit request live in latest and dismissed in reviews",
+			reviews: []Review{dismissed(earlierRequest())},
+			latest:  []Review{earlierRequest()},
+		},
+		{
+			name:    "head request live in reviews and dismissed in latest",
+			reviews: []Review{onHead},
+			latest:  []Review{dismissed(onHead)},
+			want:    OutcomeChangesRequested,
+		},
+		{
+			name:    "earlier-commit request live in reviews and dismissed in latest",
+			reviews: []Review{earlierRequest()},
+			latest:  []Review{dismissed(earlierRequest())},
+		},
+	}
+
+	for _, tc := range cases {
+		for _, phase := range []Phase{PhaseReview, PhaseMerge} {
+			t.Run(string(phase)+"/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				in := ungatedInput(t, phase)
+				setReviews(&in, tc.reviews, tc.latest)
+				got := EvaluateStageA(in)
+
+				want, blocked := tc.want, []string{}
+				switch tc.want {
+				case "":
+					want = passFor(phase)
+				case OutcomeChangesRequested:
+					blocked = []string{"changes_requested:maintainer"}
+				case OutcomePending:
+					blocked = []string{heldReason}
+				}
+				if got.Outcome != want || !reflect.DeepEqual(got.BlockedBy, blocked) {
+					t.Errorf("got (%q, blocked=%v), want (%q, blocked=%v)", got.Outcome, got.BlockedBy, want, blocked)
+				}
+			})
+		}
+	}
+}
+
 func TestEarlierCommitChangeRequestKeepsPrecedence(t *testing.T) {
 	t.Parallel()
 
