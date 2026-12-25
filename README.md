@@ -155,7 +155,7 @@ Doorman reads your policy from `~/.config/doorman/config.json`. The file is opti
 
 A pass still needs no unresolved review thread and no change request from a maintainer on the current head, as well as the checks and, in the `merge` phase, GitHub's own merge requirements.
 
-**A change request left on an earlier commit does not block the `review` phase**, so a push can turn `changes_requested` into `review_passed`. The `merge` phase stays `pending` for it only while GitHub still reports changes requested.
+**A push does not clear a change request.** When the latest approving or change-requesting review from a maintainer, a configured reviewer or an allowed actor is a change request on an earlier commit, neither phase passes: a verdict that would have passed is `pending`, with `changes_requested_earlier_commit:LOGIN` in `blocked_by`. It clears when that account approves afterwards or the request is dismissed; a later comment does not clear it. The PR author is excluded as for a change request on the head, and other outcomes are unaffected.
 
 ### Top-level keys
 
@@ -217,7 +217,7 @@ A reviewer whose `app_database_id` is `15368`, or whose account is the `github-a
 
 Keys: `actor_type`, `database_id`.
 
-Satisfied by a live GitHub **Approve** review from that account on the current head. An approval of an earlier commit does not count, and a dismissal or a later change request cancels it. A change request on the head gives `changes_requested`.
+Satisfied by a live GitHub **Approve** review from that account on the current head. An approval of an earlier commit does not count, and a dismissal or a later change request cancels it. A change request on the head gives `changes_requested`; one still outstanding on an earlier commit stays pending.
 
 #### `check_run`
 
@@ -246,7 +246,7 @@ Satisfied when that account's **latest** PR conversation comment contains exactl
 
 ### Merge signal
 
-The signal is required only in the `merge` phase. A change request on the current head from an account in `allowed_actors`, other than the PR author, blocks both phases.
+The signal is required only in the `merge` phase. A change request on the current head from an account in `allowed_actors`, other than the PR author, blocks both phases; one still outstanding on an earlier commit holds both at `pending`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

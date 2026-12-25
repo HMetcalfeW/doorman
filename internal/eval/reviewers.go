@@ -459,6 +459,9 @@ type reviewerEvalResult struct {
 	ChangesBlockedBy    []string
 	PendingBlockedBy    []string
 	PermanentIncomplete []string
+	// EarlierCommitChanges names change requests on an earlier commit that are
+	// still outstanding. They hold a pass without being feedback on this head.
+	EarlierCommitChanges []string
 	// MatchedComments collects configured comment_score comments for fingerprinting.
 	MatchedComments []IssueComment
 	// MatchedDeletions collects matching comment deletion events for fingerprinting.
@@ -612,7 +615,8 @@ func evaluateReviewersAndThreads(
 	// Evaluate actionable CHANGES_REQUESTED on expectedHead from any configured
 	// reviewer (e.g. comment_score bot submitting a formal review), allowed_actors
 	// entry, or maintainer (OWNER|MEMBER|COLLABORATOR, excluding pr.author).
-	crReasons, crIncomplete := evaluateActionableChangesRequested(in, configuredActorKeys, alreadyReportedFormalCR)
+	crReasons, earlierReasons, crIncomplete := evaluateActionableChangesRequested(in, configuredActorKeys, alreadyReportedFormalCR)
+	res.EarlierCommitChanges = dedupeStrings(earlierReasons)
 	res.PermanentIncomplete = append(res.PermanentIncomplete, crIncomplete...)
 	if len(crReasons) > 0 {
 		res.HasChangesRequested = true
@@ -870,7 +874,7 @@ func evaluateActionableChangesRequested(
 	in EvalInput,
 	configuredActorKeys map[config.ActorRef]struct{},
 	alreadyReportedFormalCR map[config.ActorRef]struct{},
-) (blockedBy []string, incomplete []string) {
+) (blockedBy, earlierCommit, incomplete []string) {
 	snap := in.Snapshot
 	policy := in.Policy.HostPolicy
 
@@ -925,6 +929,23 @@ func evaluateActionableChangesRequested(
 		}
 	}
 
+	// A later approval or dismissal answers a change request on an earlier
+	// commit. Dismissed reviews count because branch protection can dismiss the
+	// approval that answered it.
+	latestAnswerByActor := make(map[actorKey]Review)
+	for _, reviews := range [][]Review{snap.Reviews, snap.LatestOpinionatedReviews} {
+		for _, r := range reviews {
+			if (r.State != "APPROVED" && r.State != "DISMISSED") || r.Author == nil {
+				continue
+			}
+			k := keyOf(r.Author)
+			prev, exists := latestAnswerByActor[k]
+			if !exists || compareReviewOrder(r.SubmittedAtUnix, r.FullDatabaseID, prev.SubmittedAtUnix, prev.FullDatabaseID) > 0 {
+				latestAnswerByActor[k] = r
+			}
+		}
+	}
+
 	allKeys := make(map[actorKey]struct{}, len(latestLiveByActor)+len(latestGHByActor))
 	for k := range latestLiveByActor {
 		allKeys[k] = struct{}{}
@@ -967,7 +988,15 @@ func evaluateActionableChangesRequested(
 			incomplete = append(incomplete, "changes_requested_missing_commit_oid")
 			continue
 		}
+		label := candidate.Author.Login
+		if label == "" {
+			label = fmt.Sprintf("%s:%d", candidate.Author.TypeName, candidate.Author.DatabaseID)
+		}
 		if candidate.CommitOID != in.ExpectedHead {
+			answer, answered := latestAnswerByActor[k]
+			if !answered || compareReviewOrder(answer.SubmittedAtUnix, answer.FullDatabaseID, candidate.SubmittedAtUnix, candidate.FullDatabaseID) < 0 {
+				earlierCommit = append(earlierCommit, "changes_requested_earlier_commit:"+label)
+			}
 			continue
 		}
 		if candidate.Author.TypeName == "User" || candidate.Author.TypeName == "Bot" {
@@ -976,14 +1005,10 @@ func evaluateActionableChangesRequested(
 				continue
 			}
 		}
-		label := candidate.Author.Login
-		if label == "" {
-			label = fmt.Sprintf("%s:%d", candidate.Author.TypeName, candidate.Author.DatabaseID)
-		}
 		blockedBy = append(blockedBy, "changes_requested:"+label)
 	}
 
-	return dedupeStrings(blockedBy), dedupeStrings(incomplete)
+	return dedupeStrings(blockedBy), earlierCommit, dedupeStrings(incomplete)
 }
 
 func isActionableChangesRequestedActor(
