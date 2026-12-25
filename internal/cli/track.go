@@ -60,6 +60,10 @@ func runTrack(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 		printTrackUsage(stderr)
 		return ExitPolicyError
 	}
+	if isHelpArg(args[0]) {
+		printCommandHelp(stdout, "track", nil)
+		return ExitOK
+	}
 	switch args[0] {
 	case "add":
 		return runTrackAdd(args[1:], stdout, stderr, deps)
@@ -82,19 +86,18 @@ func runTrackAdd(args []string, stdout, stderr io.Writer, deps Dependencies) int
 	fs := flag.NewFlagSet("track add", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	hostFlag := fs.String("host", config.DefaultHost, "GitHub host")
-	repoFlag := fs.String("repo", "", "OWNER/REPO")
-	workdirFlag := fs.String("workdir", "", "Git checkout directory")
-	prFlag := fs.String("pr", "", "Pull request number")
-	headFlag := fs.String("head", "", "Pinned 40-hex head commit SHA")
-	baseFlag := fs.String("base", "main", "Expected base branch ref")
-	worktreeFlag := fs.String("worktree", "", "Optional local absolute worktree path")
-	workstreamFlag := fs.String("workstream", "", "Optional local workstream ID")
+	hostFlag := fs.String("host", config.DefaultHost, "GitHub host; only github.com is supported")
+	repoFlag := fs.String("repo", "", "Repository as OWNER/REPO; mutually exclusive with --workdir")
+	workdirFlag := fs.String("workdir", "", "Git checkout whose origin names the repository when --repo is omitted; empty means the current directory")
+	prFlag := fs.String("pr", "", "Pull request number (required)")
+	headFlag := fs.String("head", "", "Pinned head commit SHA, 40 lowercase hex (required)")
+	baseFlag := fs.String("base", "main", "Expected base branch; must be listed in allowed_base_branches")
+	worktreeFlag := fs.String("worktree", "", "Absolute local worktree path recorded with the watch (optional)")
+	workstreamFlag := fs.String("workstream", "", "Local workstream ID recorded with the watch (optional)")
 	phaseFlag := fs.String("phase", string(eval.PhaseMerge), "Evaluation phase (merge|review)")
 
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "doorman track add: %v\n", err)
-		return ExitPolicyError
+	if code, done := parseFlags(fs, args, stdout, stderr); done {
+		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "doorman track add: unexpected positional arguments: %v\n", fs.Args())
@@ -292,15 +295,14 @@ func runTrackRemove(args []string, stdout, stderr io.Writer, deps Dependencies) 
 	fs := flag.NewFlagSet("track remove", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	hostFlag := fs.String("host", config.DefaultHost, "GitHub host")
-	repoFlag := fs.String("repo", "", "OWNER/REPO (resolved online via ResolveRepoIdentity)")
-	repoIDFlag := fs.String("repo-id", "", "Immutable 64-bit repository fullDatabaseId (offline)")
-	prFlag := fs.String("pr", "", "Pull request number")
-	watchUIDFlag := fs.String("watch-uid", "", "Watch UUID (offline, idempotent)")
+	hostFlag := fs.String("host", config.DefaultHost, "GitHub host; only github.com is supported")
+	repoFlag := fs.String("repo", "", "Repository as OWNER/REPO, resolved to its ID on GitHub; use with --pr")
+	repoIDFlag := fs.String("repo-id", "", "Repository fullDatabaseId; needs no GitHub call; use with --pr")
+	prFlag := fs.String("pr", "", "Pull request number; use with --repo or --repo-id")
+	watchUIDFlag := fs.String("watch-uid", "", "Watch UUID; needs no GitHub call and is idempotent; excludes --repo, --repo-id and --pr")
 
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "doorman track remove: %v\n", err)
-		return ExitPolicyError
+	if code, done := parseFlags(fs, args, stdout, stderr); done {
+		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "doorman track remove: unexpected positional arguments: %v\n", fs.Args())
@@ -493,11 +495,10 @@ func runTrackList(args []string, stdout, stderr io.Writer, deps Dependencies) in
 	fs := flag.NewFlagSet("track list", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	jsonFlag := fs.Bool("json", false, "Emit JSON report")
+	jsonFlag := fs.Bool("json", false, "Emit a JSON report")
 
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "doorman track list: %v\n", err)
-		return ExitPolicyError
+	if code, done := parseFlags(fs, args, stdout, stderr); done {
+		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "doorman track list: unexpected positional arguments: %v\n", fs.Args())

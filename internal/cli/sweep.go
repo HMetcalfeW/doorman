@@ -66,6 +66,10 @@ func runSweep(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 		printSweepUsage(stderr)
 		return ExitPolicyError
 	}
+	if isHelpArg(args[0]) {
+		printCommandHelp(stdout, "sweep", nil)
+		return ExitOK
+	}
 	switch args[0] {
 	case "run":
 		return runSweepRun(args[1:], stdout, stderr, deps)
@@ -86,18 +90,17 @@ func printSweepUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: doorman sweep <run|status|install|uninstall> [flags]")
 }
 
-func runSweepRun(args []string, _, stderr io.Writer, deps Dependencies) int {
+func runSweepRun(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 	fs := flag.NewFlagSet("sweep run", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	intervalFlag := fs.String("interval", sweep.DefaultInterval.String(), "Polling interval (e.g. 60s)")
-	idleExitFlag := fs.Bool("idle-exit", false, "Exit 0 once zero active watches and all recent terminals are notified")
-	onceFlag := fs.Bool("once", false, "Execute one sweep tick and exit")
-	logFileFlag := fs.String("log-file", "", "Optional rotating log file path")
+	intervalFlag := fs.String("interval", sweep.DefaultInterval.String(), "Time between sweep ticks, from 1s to 24h")
+	idleExitFlag := fs.Bool("idle-exit", false, "Exit 0 once no watches remain and Bellhop has acknowledged every unexpired terminal notice")
+	onceFlag := fs.Bool("once", false, "Run one sweep tick and exit")
+	logFileFlag := fs.String("log-file", "", "Absolute path of a rotating log file; empty writes no log file")
 
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "doorman sweep run: %v\n", err)
-		return ExitPolicyError
+	if code, done := parseFlags(fs, args, stdout, stderr); done {
+		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "doorman sweep run: unexpected positional arguments: %v\n", fs.Args())
@@ -285,13 +288,12 @@ func runSweepInstall(args []string, stdout, stderr io.Writer, deps Dependencies)
 	fs := flag.NewFlagSet("sweep install", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	intervalFlag := fs.String("interval", "60s", "LaunchAgent polling interval (30s..3600s)")
-	binFlag := fs.String("bin", "", "Absolute path to doorman binary (defaults to current executable)")
-	jsonFlag := fs.Bool("json", false, "Emit JSON receipt")
+	intervalFlag := fs.String("interval", "60s", "LaunchAgent polling interval, from 30s to 1h")
+	binFlag := fs.String("bin", "", "Absolute path to the doorman binary; empty means the current executable")
+	jsonFlag := fs.Bool("json", false, "Emit a JSON receipt")
 
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "doorman sweep install: %v\n", err)
-		return ExitPolicyError
+	if code, done := parseFlags(fs, args, stdout, stderr); done {
+		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "doorman sweep install: unexpected positional arguments: %v\n", fs.Args())
@@ -381,11 +383,10 @@ func runSweepUninstall(args []string, stdout, stderr io.Writer, deps Dependencie
 	fs := flag.NewFlagSet("sweep uninstall", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	jsonFlag := fs.Bool("json", false, "Emit JSON receipt")
+	jsonFlag := fs.Bool("json", false, "Emit a JSON receipt")
 
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "doorman sweep uninstall: %v\n", err)
-		return ExitPolicyError
+	if code, done := parseFlags(fs, args, stdout, stderr); done {
+		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "doorman sweep uninstall: unexpected positional arguments: %v\n", fs.Args())
@@ -451,11 +452,10 @@ func runSweepStatus(args []string, stdout, stderr io.Writer, deps Dependencies) 
 	fs := flag.NewFlagSet("sweep status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	jsonFlag := fs.Bool("json", false, "Emit JSON report")
+	jsonFlag := fs.Bool("json", false, "Emit a JSON report")
 
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "doorman sweep status: %v\n", err)
-		return ExitPolicyError
+	if code, done := parseFlags(fs, args, stdout, stderr); done {
+		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "doorman sweep status: unexpected positional arguments: %v\n", fs.Args())

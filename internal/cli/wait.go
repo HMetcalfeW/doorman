@@ -21,21 +21,20 @@ func runWait(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 	fs := flag.NewFlagSet("wait", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	hostFlag := fs.String("host", config.DefaultHost, "GitHub host")
-	repoFlag := fs.String("repo", "", "OWNER/REPO")
-	workdirFlag := fs.String("workdir", "", "Git checkout directory")
-	repoIDFlag := fs.String("repo-id", "", "Expected 64-bit repository fullDatabaseId")
-	prFlag := fs.String("pr", "", "Pull request number")
-	headFlag := fs.String("head", "", "Pinned 40-hex head commit SHA")
-	baseFlag := fs.String("base", "main", "Expected base branch ref")
-	phaseFlag := fs.String("phase", "", "Evaluation phase (review|merge)")
-	timeoutFlag := fs.String("timeout", defaultWaitTimeout.String(), "Maximum wait duration")
-	configFlag := fs.String("config", "", "Explicit user config path under ~/.config/doorman/")
-	exitHumanGateFlag := fs.Bool("exit-on-human-gate", false, "Exit 18 when blocked by a human gate")
+	hostFlag := fs.String("host", config.DefaultHost, "GitHub host; only github.com is supported")
+	repoFlag := fs.String("repo", "", "Repository as OWNER/REPO; mutually exclusive with --workdir")
+	workdirFlag := fs.String("workdir", "", "Git checkout whose origin names the repository when --repo is omitted; empty means the current directory")
+	repoIDFlag := fs.String("repo-id", "", "Expected 64-bit repository fullDatabaseId; a mismatch is an error")
+	prFlag := fs.String("pr", "", "Pull request number (required)")
+	headFlag := fs.String("head", "", "Pinned head commit SHA, 40 lowercase hex (required)")
+	baseFlag := fs.String("base", "main", "Expected base branch; must be listed in allowed_base_branches")
+	phaseFlag := fs.String("phase", "", "Evaluation phase, review or merge (required)")
+	timeoutFlag := fs.String("timeout", defaultWaitTimeout.String(), "Maximum time to wait, as a positive duration such as 8m or 90s")
+	configFlag := fs.String("config", "", "Absolute path to a config file inside ~/.config/doorman/; empty loads config.json there")
+	exitHumanGateFlag := fs.Bool("exit-on-human-gate", false, "Exit 18 when a merge-phase human gate blocks, instead of waiting")
 
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "doorman wait: %v\n", err)
-		return ExitPolicyError
+	if code, done := parseFlags(fs, args, stdout, stderr); done {
+		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "doorman wait: unexpected positional arguments: %v\n", fs.Args())

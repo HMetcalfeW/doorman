@@ -16,19 +16,18 @@ func runStatus(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 
-	hostFlag := fs.String("host", config.DefaultHost, "GitHub host")
-	repoFlag := fs.String("repo", "", "OWNER/REPO")
-	workdirFlag := fs.String("workdir", "", "Git checkout directory")
-	repoIDFlag := fs.String("repo-id", "", "Expected 64-bit repository fullDatabaseId")
-	prFlag := fs.String("pr", "", "Pull request number")
-	headFlag := fs.String("head", "", "Expected 40-hex head commit SHA")
-	baseFlag := fs.String("base", "main", "Expected base branch ref")
+	hostFlag := fs.String("host", config.DefaultHost, "GitHub host; only github.com is supported")
+	repoFlag := fs.String("repo", "", "Repository as OWNER/REPO; mutually exclusive with --workdir")
+	workdirFlag := fs.String("workdir", "", "Git checkout whose origin names the repository when --repo is omitted; empty means the current directory")
+	repoIDFlag := fs.String("repo-id", "", "Expected 64-bit repository fullDatabaseId; a mismatch is an error")
+	prFlag := fs.String("pr", "", "Pull request number (required)")
+	headFlag := fs.String("head", "", "Expected head commit SHA, 40 lowercase hex; empty evaluates the current head")
+	baseFlag := fs.String("base", "main", "Expected base branch; must be listed in allowed_base_branches")
 	phaseFlag := fs.String("phase", string(eval.PhaseReview), "Evaluation phase (review|merge)")
-	configFlag := fs.String("config", "", "Explicit user config path under ~/.config/doorman/")
+	configFlag := fs.String("config", "", "Absolute path to a config file inside ~/.config/doorman/; empty loads config.json there")
 
-	if err := fs.Parse(args); err != nil {
-		fmt.Fprintf(stderr, "doorman status: %v\n", err)
-		return ExitPolicyError
+	if code, done := parseFlags(fs, args, stdout, stderr); done {
+		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "doorman status: unexpected positional arguments: %v\n", fs.Args())

@@ -191,6 +191,10 @@ func Run(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 
 	switch args[0] {
 	case "version", "--version", "-version":
+		if len(args) > 1 && isHelpArg(args[1]) {
+			printCommandHelp(stdout, "version", nil)
+			return ExitOK
+		}
 		if len(args) > 1 {
 			fmt.Fprintf(stderr, "doorman: unexpected arguments after %s\n", args[0])
 			printUsage(stderr)
@@ -200,13 +204,7 @@ func Run(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 		return ExitOK
 
 	case "help", "--help", "-h":
-		if len(args) > 1 {
-			fmt.Fprintf(stderr, "doorman: unexpected arguments after %s\n", args[0])
-			printUsage(stderr)
-			return ExitPolicyError
-		}
-		printUsage(stdout)
-		return ExitOK
+		return runHelp(args[0], args[1:], stdout, stderr, deps)
 
 	case "status":
 		return runStatus(args[1:], stdout, stderr, deps)
