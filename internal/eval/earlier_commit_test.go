@@ -315,10 +315,10 @@ func TestNewerChangeRequestSpeaksForActor(t *testing.T) {
 			want:    OutcomePending,
 		},
 		{
-			name:    "newer earlier-commit request in latest replaces an older head request",
+			name:    "newer earlier-commit request in latest does not replace an older head request",
 			reviews: []Review{request(500, testHeadOID, earlierAt)},
 			latest:  []Review{onSecondCommit},
-			want:    OutcomePending,
+			want:    OutcomeChangesRequested,
 		},
 		{
 			name:    "older request in latest does not replace a newer head request",

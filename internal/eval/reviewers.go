@@ -976,9 +976,10 @@ func evaluateActionableChangesRequested(
 		var candidate *Review
 		if livePtr != nil && livePtr.State == "CHANGES_REQUESTED" {
 			candidate = livePtr
-			// The newer request speaks for the actor, unless it is one that
-			// Reviews already shows dismissed.
+			// The newer request speaks for the actor, unless Reviews already shows
+			// it dismissed or it would take a block off the expected head.
 			if ghPtr != nil && ghPtr.State == "CHANGES_REQUESTED" && !dismissedReviewIDs[ghPtr.FullDatabaseID] &&
+				(livePtr.CommitOID != in.ExpectedHead || ghPtr.CommitOID == in.ExpectedHead) &&
 				compareReviewOrder(ghPtr.SubmittedAtUnix, ghPtr.FullDatabaseID, livePtr.SubmittedAtUnix, livePtr.FullDatabaseID) > 0 {
 				candidate = ghPtr
 			}

@@ -43,7 +43,7 @@ ws log <id> "R2: addressed X; kept Y" --as <name>
 doorman wait --repo OWNER/REPO --pr <N> --head <new-40-hex-sha> --base <expected_base> --phase review
 ```
 
-  - A push does not clear a change request from a review. While `blocked_by` holds `changes_requested_earlier_commit:<login>`, `wait` cannot pass and may exit `124`. It clears only when that account approves, or when that account's latest approval or change request is dismissed, which also clears its older requests, so ask for a re-review instead of pushing more commits.
+  - A push does not clear a change request from a review. While `blocked_by` holds `changes_requested_earlier_commit:<login>`, `wait` cannot pass and may exit `124`. It clears only when that account approves, or when that account's latest approval or change request is dismissed, which also clears its older requests on earlier commits, so ask for a re-review instead of pushing more commits.
 
 - **Exit `13` (`stale_head`)**: The PR branch head moved away from the pinned SHA. Inspect what changed before re-pinning.
 - **Exit `16` (`closed`)**: Follow [Unexpected PR Close](#unexpected-pr-close-exit-16).
