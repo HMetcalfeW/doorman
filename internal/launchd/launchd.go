@@ -489,7 +489,9 @@ func Uninstall(ctx context.Context, opts UninstallOptions) (UninstallResult, err
 }
 
 // unloadWait covers the time after a successful bootout, which returns before
-// launchd has removed the service. Its deadline bounds the whole of that time.
+// launchd has removed the service. Its deadline only stops further retries. It
+// is checked between launchctl calls, so it does not cut short a call, which has
+// the runner's own timeout, or prevent the first bootstrap.
 type unloadWait struct {
 	runner   Runner
 	service  string

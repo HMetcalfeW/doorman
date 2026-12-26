@@ -22,6 +22,8 @@ type fakeLaunchd struct {
 	bootstrapErrs []error
 	// onSleep runs before each sleep.
 	onSleep func()
+	// onPrint runs during each print.
+	onPrint func()
 	// plistPath, when set, is read at each print.
 	plistPath string
 
@@ -38,6 +40,9 @@ func (f *fakeLaunchd) Run(_ context.Context, args ...string) (string, string, er
 	case "bootout":
 		f.goneAt = f.clock + f.linger
 	case "print":
+		if f.onPrint != nil {
+			f.onPrint()
+		}
 		if f.plistPath != "" {
 			raw, _ := os.ReadFile(f.plistPath)
 			f.atPrint = append(f.atPrint, string(raw))
@@ -262,6 +267,27 @@ func TestUnloadWaitHonoursCancellation(t *testing.T) {
 			}
 			if f.count("print") != 1 || f.count("bootstrap") != 0 {
 				t.Errorf("calls after cancellation: %v", f.calls)
+			}
+			if raw, err := os.ReadFile(paths.PlistPath); err != nil || string(raw) != oldPlist {
+				t.Errorf("plist = %q, %v; want it untouched", raw, err)
+			}
+		})
+	}
+
+	// The job is already gone, so no sleep follows to notice the cancellation.
+	for _, op := range unloadOps {
+		t.Run(op.name+"/during the print that finds the job gone", func(t *testing.T) {
+			t.Parallel()
+			home, paths := homeWithPlist(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			f := &fakeLaunchd{onPrint: cancel}
+
+			if err := op.run(ctx, t, home, f); !errors.Is(err, context.Canceled) {
+				t.Errorf("got %v, want context.Canceled", err)
+			}
+			if want := []string{"bootout", "print"}; !slices.Equal(f.calls, want) {
+				t.Errorf("calls = %v, want %v", f.calls, want)
 			}
 			if raw, err := os.ReadFile(paths.PlistPath); err != nil || string(raw) != oldPlist {
 				t.Errorf("plist = %q, %v; want it untouched", raw, err)
