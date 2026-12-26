@@ -42,6 +42,11 @@ const (
 	maxErrorSnippetScalars  = 160
 	// macOS follows at most this many links in one path lookup.
 	maxLinkHops = 32
+	// launchd gives the job 5 seconds to exit before it kills it.
+	unloadTimeout      = 10 * time.Second
+	unloadPollInterval = 100 * time.Millisecond
+	// launchctl exits with EIO when the domain still holds the old job.
+	launchctlExitIOError = 5
 )
 
 var (
@@ -248,6 +253,9 @@ type InstallOptions struct {
 	ThrottleInterval int
 	UID              int
 	Runner           Runner
+	// Now and Sleep default to the wall clock.
+	Now   func() time.Time
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 // InstallResult describes an installed LaunchAgent.
@@ -264,8 +272,9 @@ type InstallResult struct {
 }
 
 // Install validates the binary, directories, and log targets, boots out any
-// prior job idempotently, atomically writes the LaunchAgent plist (0600), and
-// bootstraps the agent (cleaning up a newly created plist if bootstrap fails).
+// prior job idempotently and waits for launchd to remove it, atomically writes
+// the LaunchAgent plist (0600), and bootstraps the agent (cleaning up a newly
+// created plist if bootstrap fails).
 func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 	paths, err := Paths(opts.HomeDir)
 	if err != nil {
@@ -333,6 +342,7 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 
 	// Unload any prior instance before writing the RunAtLoad plist so a failed
 	// fresh install never leaves an orphaned plist on disk.
+	var unload *unloadWait
 	stdout, stderr, err := runner.Run(ctx, "bootout", service)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -340,6 +350,11 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 		}
 		if !isNotLoadedError(stdout, stderr, err) {
 			return InstallResult{}, wrapLaunchctlError("bootout", stderr, err)
+		}
+	} else {
+		unload = newUnloadWait(runner, service, opts.Now, opts.Sleep)
+		if err := unload.untilGone(ctx); err != nil {
+			return InstallResult{}, err
 		}
 	}
 
@@ -359,14 +374,18 @@ func Install(ctx context.Context, opts InstallOptions) (InstallResult, error) {
 		return InstallResult{}, err
 	}
 
-	if _, stderr, err := runner.Run(ctx, "bootstrap", domain, paths.PlistPath); err != nil {
+	if stderr, err := bootstrap(ctx, runner, unload, domain, paths.PlistPath); err != nil {
 		if !preExisted {
 			_ = removeRegularFileIfPresent(paths.PlistPath)
 		}
 		if ctx.Err() != nil {
 			return InstallResult{}, ctx.Err()
 		}
-		return InstallResult{}, wrapLaunchctlError("bootstrap", stderr, err)
+		wrapped := wrapLaunchctlError("bootstrap", stderr, err)
+		if unload != nil && isBootstrapIOError(err) {
+			return InstallResult{}, fmt.Errorf("%w; run the command again", wrapped)
+		}
+		return InstallResult{}, wrapped
 	}
 
 	return InstallResult{
@@ -387,6 +406,9 @@ type UninstallOptions struct {
 	HomeDir string
 	UID     int
 	Runner  Runner
+	// Now and Sleep default to the wall clock.
+	Now   func() time.Time
+	Sleep func(ctx context.Context, d time.Duration) error
 }
 
 // UninstallResult describes the outcome of LaunchAgent removal.
@@ -400,8 +422,9 @@ type UninstallResult struct {
 	Uninstalled  bool
 }
 
-// Uninstall boots out the LaunchAgent idempotently and removes its plist file
-// if present, refusing symlinks or non-regular files at the plist location.
+// Uninstall boots out the LaunchAgent idempotently, waits for launchd to remove
+// it, and removes its plist file if present, refusing symlinks or non-regular
+// files at the plist location.
 func Uninstall(ctx context.Context, opts UninstallOptions) (UninstallResult, error) {
 	paths, err := Paths(opts.HomeDir)
 	if err != nil {
@@ -428,6 +451,9 @@ func Uninstall(ctx context.Context, opts UninstallOptions) (UninstallResult, err
 	unloaded := false
 	stdout, stderr, err := runner.Run(ctx, "bootout", service)
 	if err == nil {
+		if err := newUnloadWait(runner, service, opts.Now, opts.Sleep).untilGone(ctx); err != nil {
+			return UninstallResult{}, err
+		}
 		unloaded = true
 	} else {
 		if ctx.Err() != nil {
@@ -460,6 +486,80 @@ func Uninstall(ctx context.Context, opts UninstallOptions) (UninstallResult, err
 		RemovedPlist: removedPlist,
 		Uninstalled:  true,
 	}, nil
+}
+
+// unloadWait covers the time after a successful bootout, which returns before
+// launchd has removed the service. Its deadline bounds the whole of that time.
+type unloadWait struct {
+	runner   Runner
+	service  string
+	now      func() time.Time
+	sleep    func(ctx context.Context, d time.Duration) error
+	deadline time.Time
+}
+
+func newUnloadWait(runner Runner, service string, now func() time.Time, sleep func(context.Context, time.Duration) error) *unloadWait {
+	if now == nil {
+		now = time.Now
+	}
+	if sleep == nil {
+		sleep = sleepContext
+	}
+	return &unloadWait{runner: runner, service: service, now: now, sleep: sleep, deadline: now().Add(unloadTimeout)}
+}
+
+func (w *unloadWait) expired() bool {
+	return !w.now().Before(w.deadline)
+}
+
+// untilGone polls until launchctl reports that the service is not found. Any
+// other answer, including another error, means it may still be loaded.
+func (w *unloadWait) untilGone(ctx context.Context) error {
+	for {
+		stdout, stderr, err := w.runner.Run(ctx, "print", w.service)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if isNotLoadedError(stdout, stderr, err) {
+			return nil
+		}
+		if w.expired() {
+			if err != nil {
+				return fmt.Errorf("%s not confirmed unloaded after %s; run the command again: %w",
+					w.service, unloadTimeout, wrapLaunchctlError("print", stderr, err))
+			}
+			return fmt.Errorf("%w: %s is still loaded %s after bootout; run the command again",
+				ErrLaunchctlFailed, w.service, unloadTimeout)
+		}
+		if err := w.sleep(ctx, unloadPollInterval); err != nil {
+			return err
+		}
+	}
+}
+
+// bootstrap loads plistPath. After an unload it retries the I/O error, within
+// the deadline of that unload; unload is nil when there was nothing to unload.
+func bootstrap(ctx context.Context, runner Runner, unload *unloadWait, domain, plistPath string) (string, error) {
+	for {
+		_, stderr, err := runner.Run(ctx, "bootstrap", domain, plistPath)
+		if err == nil || unload == nil || !isBootstrapIOError(err) || unload.expired() {
+			return stderr, err
+		}
+		if sleepErr := unload.sleep(ctx, unloadPollInterval); sleepErr != nil {
+			return stderr, sleepErr
+		}
+	}
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func resolveUID(uid int) (int, error) {
@@ -826,6 +926,11 @@ func atomicWritePlist(dir, target string, data []byte) error {
 
 type exitCoder interface {
 	ExitCode() int
+}
+
+func isBootstrapIOError(err error) bool {
+	var ec exitCoder
+	return errors.As(err, &ec) && ec.ExitCode() == launchctlExitIOError
 }
 
 func isNotLoadedError(stdout, stderr string, err error) bool {
