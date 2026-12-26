@@ -43,7 +43,15 @@ func (r *fakeRunner) Run(ctx context.Context, args ...string) (string, string, e
 	if r.runFn != nil {
 		return r.runFn(ctx, args...)
 	}
+	if args[0] == "print" {
+		return serviceNotFound()
+	}
 	return "", "", nil
+}
+
+// serviceNotFound is what launchctl print answers once a service is gone.
+func serviceNotFound() (string, string, error) {
+	return "", "Could not find service \"dev.doorman.sweep\" in domain for user gui: 501", fakeExitErr{code: 113, msg: "exit status 113"}
 }
 
 // productionDirCheck is the check as it ships, before TestMain replaces it.
@@ -1265,7 +1273,10 @@ func TestInstallAndUninstallLifecycle(t *testing.T) {
 		victimPlist := filepath.Join(victimLA, Label+".plist")
 		_ = os.WriteFile(victimPlist, []byte("keep-victim"), 0o600)
 		swapRunner := &fakeRunner{
-			runFn: func(_ context.Context, _ ...string) (string, string, error) {
+			runFn: func(_ context.Context, args ...string) (string, string, error) {
+				if args[0] == "print" {
+					return serviceNotFound()
+				}
 				_ = os.RemoveAll(pSwap.LaunchAgentsDir)
 				_ = os.Symlink(victimLA, pSwap.LaunchAgentsDir)
 				return "", "", nil
