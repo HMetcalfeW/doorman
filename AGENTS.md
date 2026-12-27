@@ -5,7 +5,7 @@ Rules for anyone, human or agent, changing this repository.
 ## Architecture & Boundaries
 
 - **100% pure Go standard library (`CGO_ENABLED=0` compatible):** keep `go.mod` free of third-party dependencies and keep production builds strictly `CGO_ENABLED=0 go build ./...`.
-- **100% read-only toward GitHub:** never add flags or code paths that merge, approve, label, comment, or mutate GitHub state.
+- **GitHub access:** Read-only toward GitHub, with one exception: `gh event listen` may create pull request event subscriptions on the user's account as a wake-up signal. Doorman never deletes or edits them and never changes a pull request or repository. Never add other flags or code paths that merge, approve, label, comment, or mutate GitHub state.
 - **Zero credential file reads:** never read `~/.config/gh/hosts.yml`, macOS Keychain, or PAT files. Invoke the user's `gh` binary through the bounded subprocess supervisor, forwarding only a trimmed non-empty `GH_TOKEN` when present (omitting `GH_TOKEN` when unset or whitespace-only).
 - **Home-directory isolation:** always resolve user paths via `os.UserHomeDir()` or an injectable root directory — never `os/user.Current()`, which ignores `$HOME` in macOS tests.
 - **Body-free verdicts:** never persist or emit raw GitHub review or comment bodies to stdout, logs, or registry files.

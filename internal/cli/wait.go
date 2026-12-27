@@ -114,12 +114,13 @@ func runWait(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 		return ExitPolicyError
 	}
 
-	fetcher, closeFetcher, err := deps.FetcherFactory(FetcherOptions{
+	fetcherOpts := FetcherOptions{
 		HomeDir:    homeDir,
 		SupportDir: supportDir,
 		Budget:     budgetStore,
 		Now:        deps.Clock.Now,
-	})
+	}
+	fetcher, closeFetcher, err := deps.FetcherFactory(fetcherOpts)
 	if err != nil {
 		fmt.Fprintf(stderr, "doorman wait: %v\n", err)
 		return ExitPolicyError
@@ -142,6 +143,26 @@ func runWait(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 	var lastEvalIn eval.EvalInput
 	var lastStageB eval.StageBResult
 	lastPendingReason := "timeout"
+
+	request := github.FetchRequest{
+		Host:                *hostFlag,
+		Owner:               owner,
+		Repo:                repo,
+		PR:                  prNum,
+		ExpectedRepoID:      expectedRepoID,
+		ExpectedBase:        *baseFlag,
+		ExpectedHead:        *headFlag,
+		Phase:               phase,
+		HeadSource:          eval.HeadSourcePinnedFlag,
+		PointInTime:         false,
+		ExitOnHumanGate:     *exitHumanGateFlag,
+		HeadFirstSeenAtUnix: startTime.Unix(),
+		UserConfig:          userCfg,
+		UserConfigSHA256:    userSHA,
+		CommentHighWater:    commentHW,
+	}
+	wake := newWaitEvents(deps, fetcherOpts, request, startTime, stdout, stderr)
+	defer wake.stop()
 
 	emitTimeout := func(reasonOverride string) int {
 		now := deps.Clock.Now().UTC()
@@ -214,24 +235,9 @@ func runWait(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 			continue
 		}
 
+		wake.beforePoll()
 		pollCtx, cancelPoll := withClockTimeout(ctx, deps.Clock, deadline.Sub(now))
-		fetchRes, fetchErr := fetcher.FetchPRSnapshot(pollCtx, github.FetchRequest{
-			Host:                *hostFlag,
-			Owner:               owner,
-			Repo:                repo,
-			PR:                  prNum,
-			ExpectedRepoID:      expectedRepoID,
-			ExpectedBase:        *baseFlag,
-			ExpectedHead:        *headFlag,
-			Phase:               phase,
-			HeadSource:          eval.HeadSourcePinnedFlag,
-			PointInTime:         false,
-			ExitOnHumanGate:     *exitHumanGateFlag,
-			HeadFirstSeenAtUnix: startTime.Unix(),
-			UserConfig:          userCfg,
-			UserConfigSHA256:    userSHA,
-			CommentHighWater:    commentHW,
-		})
+		fetchRes, fetchErr := fetcher.FetchPRSnapshot(pollCtx, request)
 		pollTimedOut := errors.Is(pollCtx.Err(), context.DeadlineExceeded)
 		cancelPoll()
 		if code := sigExitCode(); code != 0 {
@@ -281,7 +287,7 @@ func runWait(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 					}
 					continue
 				}
-				if sleepCode := sleepPollInterval(ctx, deps, userCfg.Poll, unchangedPolls, deadline, sigExitCode); sleepCode != 0 {
+				if sleepCode := sleepPollInterval(ctx, deps, userCfg.Poll, unchangedPolls, deadline, sigExitCode, wake); sleepCode != 0 {
 					if sleepCode == ExitTimeout {
 						return emitTimeout("rate_limit_cooldown")
 					}
@@ -314,7 +320,7 @@ func runWait(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 				_ = writeVerdictJSON(stdout, v)
 				return ExitIncompleteSnapshot
 			}
-			if sleepCode := sleepPollInterval(ctx, deps, userCfg.Poll, unchangedPolls, deadline, sigExitCode); sleepCode != 0 {
+			if sleepCode := sleepPollInterval(ctx, deps, userCfg.Poll, unchangedPolls, deadline, sigExitCode, wake); sleepCode != 0 {
 				if sleepCode == ExitTimeout {
 					return emitTimeout(lastPendingReason)
 				}
@@ -325,18 +331,7 @@ func runWait(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 
 		updateCommentHighWater(commentHW, *headFlag, fetchRes.Policy.HostPolicy, fetchRes.Snapshot)
 
-		evalIn := eval.EvalInput{
-			Phase:               phase,
-			ExpectedBase:        *baseFlag,
-			ExpectedHead:        *headFlag,
-			HeadSource:          eval.HeadSourcePinnedFlag,
-			PointInTime:         false,
-			ExitOnHumanGate:     *exitHumanGateFlag,
-			HeadFirstSeenAtUnix: startTime.Unix(),
-			Policy:              fetchRes.Policy,
-			Snapshot:            fetchRes.Snapshot,
-			CommentHighWater:    commentHW,
-		}
+		evalIn := evalInputFor(request, fetchRes)
 		stageA := eval.EvaluateStageA(evalIn)
 
 		if stageA.Outcome == eval.OutcomeIncompleteSnapshot {
@@ -366,7 +361,7 @@ func runWait(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 				_ = writeVerdictJSON(stdout, v)
 				return ExitIncompleteSnapshot
 			}
-			if sleepCode := sleepPollInterval(ctx, deps, fetchRes.Policy.Poll, unchangedPolls, deadline, sigExitCode); sleepCode != 0 {
+			if sleepCode := sleepPollInterval(ctx, deps, fetchRes.Policy.Poll, unchangedPolls, deadline, sigExitCode, wake); sleepCode != 0 {
 				if sleepCode == ExitTimeout {
 					return emitTimeout("")
 				}
@@ -397,12 +392,29 @@ func runWait(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 			lastFingerprint = stageA.SnapshotFingerprint
 		}
 
-		if sleepCode := sleepPollInterval(ctx, deps, fetchRes.Policy.Poll, unchangedPolls, deadline, sigExitCode); sleepCode != 0 {
+		wake.notePending(fetchRes.Policy, stageB)
+		if sleepCode := sleepPollInterval(ctx, deps, fetchRes.Policy.Poll, unchangedPolls, deadline, sigExitCode, wake); sleepCode != 0 {
 			if sleepCode == ExitTimeout {
 				return emitTimeout("")
 			}
 			return sleepCode
 		}
+	}
+}
+
+// evalInputFor is the evaluation of one fetched snapshot under its request.
+func evalInputFor(request github.FetchRequest, res github.FetchResult) eval.EvalInput {
+	return eval.EvalInput{
+		Phase:               request.Phase,
+		ExpectedBase:        request.ExpectedBase,
+		ExpectedHead:        request.ExpectedHead,
+		HeadSource:          request.HeadSource,
+		PointInTime:         request.PointInTime,
+		ExitOnHumanGate:     request.ExitOnHumanGate,
+		HeadFirstSeenAtUnix: request.HeadFirstSeenAtUnix,
+		Policy:              res.Policy,
+		Snapshot:            res.Snapshot,
+		CommentHighWater:    request.CommentHighWater,
 	}
 }
 
@@ -462,6 +474,7 @@ func sleepPollInterval(
 	unchangedPolls int64,
 	deadline time.Time,
 	sigExitCode func() int,
+	wake *waitEvents,
 ) int {
 	now := deps.Clock.Now().UTC()
 	remaining := deadline.Sub(now)
@@ -474,10 +487,14 @@ func sleepPollInterval(
 		dur = remaining
 		hitDeadline = true
 	}
-	if err := deps.Clock.Sleep(ctx, dur); err != nil {
-		if code := sigExitCode(); code != 0 {
-			return code
+	if wake == nil {
+		if err := deps.Clock.Sleep(ctx, dur); err != nil {
+			if code := sigExitCode(); code != 0 {
+				return code
+			}
 		}
+	} else if code := wake.pause(ctx, now.Add(dur), deadline); code != 0 {
+		return code
 	}
 	if code := sigExitCode(); code != 0 {
 		return code

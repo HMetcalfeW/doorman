@@ -1,0 +1,4 @@
+Listening for events.
+Changes made before this point are not reported; read the current state now.
+subscription sub_ID was deleted
+To keep listening, run the command again to create a new subscription.

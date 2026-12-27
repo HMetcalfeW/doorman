@@ -166,6 +166,14 @@ func TestParseUserConfigRejections(t *testing.T) {
 		{"notify_socket_nul", `{"schema":"doorman.config.v1","notify":{"external_socket":"/tmp/a\u0000b"}}`, ErrInvalidConfig},
 		{"notify_socket_u2028", `{"schema":"doorman.config.v1","notify":{"external_socket":"/tmp/a\u2028b"}}`, ErrInvalidConfig},
 		{"notify_socket_u2029", `{"schema":"doorman.config.v1","notify":{"external_socket":"/tmp/a\u2029b"}}`, ErrInvalidConfig},
+		{"events_not_object", `{"schema":"doorman.config.v1","events":false}`, ErrInvalidConfig},
+		{"events_null", `{"schema":"doorman.config.v1","events":null}`, ErrInvalidConfig},
+		{"events_unknown_key", `{"schema":"doorman.config.v1","events":{"extra":true}}`, ErrUnknownField},
+		{"events_case_variant_key", `{"schema":"doorman.config.v1","events":{"Enabled":false}}`, ErrUnknownField},
+		{"events_enabled_string", `{"schema":"doorman.config.v1","events":{"enabled":"false"}}`, ErrInvalidConfig},
+		{"events_enabled_number", `{"schema":"doorman.config.v1","events":{"enabled":0}}`, ErrInvalidConfig},
+		{"events_enabled_null", `{"schema":"doorman.config.v1","events":{"enabled":null}}`, ErrInvalidConfig},
+		{"events_duplicate_key", `{"schema":"doorman.config.v1","events":{"enabled":true,"enabled":false}}`, ErrInvalidConfig},
 		{"hosts_not_object", `{"schema":"doorman.config.v1","hosts":[]}`, ErrInvalidConfig},
 		{"hosts_empty", `{"schema":"doorman.config.v1","hosts":{}}`, ErrInvalidConfig},
 		{"hosts_non_github", `{"schema":"doorman.config.v1","hosts":{"ghe.example.com":{}}}`, ErrInvalidConfig},
@@ -249,6 +257,90 @@ func TestParseUserConfigRejections(t *testing.T) {
 				t.Errorf("expected %v, got %v", tc.wantErr, err)
 			}
 		})
+	}
+}
+
+func TestParseUserConfigEventsEnabled(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		payload string
+		want    bool
+	}{
+		{"block_absent", `{"schema":"doorman.config.v1"}`, true},
+		{"key_absent", `{"schema":"doorman.config.v1","events":{}}`, true},
+		{"on", `{"schema":"doorman.config.v1","events":{"enabled":true}}`, true},
+		{"off", `{"schema":"doorman.config.v1","events":{"enabled":false}}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, err := ParseUserConfig([]byte(tc.payload))
+			if err != nil {
+				t.Fatalf("ParseUserConfig: %v", err)
+			}
+			if cfg.Events.Enabled != tc.want {
+				t.Errorf("Events.Enabled = %v, want %v", cfg.Events.Enabled, tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadUserConfigEventsEnabled(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		file string
+		want bool
+	}{
+		"no_file": {"", true},
+		"off":     {`{"schema":"doorman.config.v1","events":{"enabled":false}}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			if tc.file != "" {
+				if err := os.MkdirAll(DefaultConfigDir(home), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(DefaultUserConfigPath(home), []byte(tc.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cfg, _, err := LoadUserConfig(home, "")
+			if err != nil {
+				t.Fatalf("LoadUserConfig: %v", err)
+			}
+			if cfg.Events.Enabled != tc.want {
+				t.Errorf("Events.Enabled = %v, want %v", cfg.Events.Enabled, tc.want)
+			}
+		})
+	}
+}
+
+func TestEventsSwitchIsNotPolicy(t *testing.T) {
+	t.Parallel()
+
+	on := DefaultUserConfig()
+	off := DefaultUserConfig()
+	off.Events.Enabled = false
+
+	want, err := MergeEffective(on, testUserSHA, DefaultHost, testBaseOID, nil)
+	if err != nil {
+		t.Fatalf("MergeEffective on: %v", err)
+	}
+	got, err := MergeEffective(off, testUserSHA, DefaultHost, testBaseOID, nil)
+	if err != nil {
+		t.Fatalf("MergeEffective off: %v", err)
+	}
+	if got.PolicyDigest != want.PolicyDigest {
+		t.Errorf("PolicyDigest changed with events off: %s != %s", got.PolicyDigest, want.PolicyDigest)
+	}
+
+	_, err = ParseRepoConfig([]byte(`{"schema":"doorman.config.v1","events":{"enabled":false}}`))
+	if !errors.Is(err, ErrUnknownField) {
+		t.Errorf("repo config events key: got %v, want %v", err, ErrUnknownField)
 	}
 }
 

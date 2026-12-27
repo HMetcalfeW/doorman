@@ -1,0 +1,5 @@
+Listening for events.
+Changes made before this point are not reported; read the current state now.
+Subscription expired, creating it again.
+Listening for events on a new subscription.
+Changes made since the previous subscription ended are not reported; read the current state now.

@@ -84,6 +84,7 @@ func TestREADMEConfigExampleSetsEveryKey(t *testing.T) {
 		{"poll", object(root, "poll"), pollAllowedKeys},
 		{"policy", object(root, "policy"), policyAllowedKeys},
 		{"notify", object(root, "notify"), notifyAllowedKeys},
+		{"events", object(root, "events"), eventsAllowedKeys},
 		{"host", host, hostAllowedKeys},
 		{"checks", object(host, "checks"), checksAllowedKeys},
 		{"threads", object(host, "threads"), threadsAllowedKeys},

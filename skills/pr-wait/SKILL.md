@@ -12,7 +12,7 @@ Use `doorman` to block quietly on GitHub pull request gates without spending age
 - Run `doorman doctor --repo OWNER/REPO` whenever `gh` authentication, repository policy, or Bellhop socket health is uncertain.
 - Pin the full 40-character lowercase commit SHA (`git rev-parse HEAD`) on every `doorman wait` and `doorman track add` call.
 - When coordinating through a repository's `.workstreams/` queue, read the queue's `README.md` (`ws where`) and pass `--as <session-name>` on every mutating `ws` command.
-- Keep all GitHub mutations out of `doorman`: it is strictly read-only and emits body-free JSON verdicts on stdout.
+- Read-only toward GitHub, with one exception: `gh event listen` may create pull request event subscriptions on the user's account as a wake-up signal. Doorman never deletes or edits them and never changes a pull request or repository. Keep every other GitHub mutation out of `doorman`; it emits body-free JSON verdicts on stdout.
 
 ## Phase 1: Hot Automated-Review Loop
 

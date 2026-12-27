@@ -12,7 +12,7 @@ The `doorman` CLI lets coding agents wait for CI, reviews, and merge readiness w
 ## Design Boundaries
 
 - **100% pure Go standard library (`CGO_ENABLED=0` compatible):** zero third-party Go modules.
-- **100% read-only toward GitHub:** never merges, approves, labels, or posts comments.
+- **GitHub access:** Read-only toward GitHub, with one exception: `gh event listen` may create pull request event subscriptions on the user's account as a wake-up signal. Doorman never deletes or edits them and never changes a pull request or repository. It never merges, approves, labels, or posts comments. See [Event wake-ups](#event-wake-ups).
 - **Zero credential storage:** delegates authentication to the user's already-authenticated `gh` CLI (`>= 2.106.0`) or an explicitly supplied `GH_TOKEN`.
 - **Body-free verdicts:** emits structured `doorman.verdict.v1` JSON metadata without persisting or printing raw comment or review prose.
 
@@ -94,6 +94,16 @@ doorman wait --repo OWNER/REPO --pr 42 --head <40-hex-sha> --phase review|merge 
 
 > **With no reviewers configured, a pass checks no review.** A `review_passed` or `ready_to_merge` verdict with `"reviewers": []` means that no reviewer or score was checked. See [Reviewers](#reviewers).
 
+#### Event wake-ups
+
+While it has something to wait for, `wait` also listens for pull request events with `gh event listen` and reads the PR again soon after one arrives. It can then end earlier on `merged`, `merged_different_head`, `closed`, `stale_head`, `conflict`, `changes_requested`, `needs_update`, `awaiting_human` or a failed check (`ci_failed`). A pass (`review_passed` or `ready_to_merge`) still comes only from the scheduled polls, and polling never stops, with one exception: an event read that hits a rate limit starts the shared cool-down, which holds the scheduled polls too. The extra reads, at most 20 per `wait`, add to your API use. A policy with a `comment_score` reviewer starts no listener and only polls.
+
+This uses GitHub Event Streams, a public preview that needs a recent `gh`. Listening creates an event subscription on your account. Subscriptions expire after 24 hours, an account has a limited number of them, and doorman never deletes one.
+
+With stored `gh` auth (no `GH_TOKEN`), a `gh event listen` process can stay running for up to about two minutes after `wait` exits. This is on purpose: doorman does not signal it, as it may be refreshing the token.
+
+If events fail, `wait` prints one line to stderr, `doorman wait: events unavailable (<word>); polling`, and only polls until it ends; the next `wait` tries again. The word is `not_enabled`, `auth`, `limit`, `deleted` or `stream_died`. On an account without the preview, every pending `wait` that starts a listener prints that line. Set [`events.enabled`](#top-level-keys) to `false` to turn all of this off.
+
 ### `doorman doctor`
 
 Verify the local environment read-only: support directory permissions, `~/.config/doorman/config.json`, `gh` binary and version, auth provenance (without printing tokens), `heartbeat.json`, GraphQL viewer access, optional repository/PR policy probes, and Bellhop `external.sock` ping.
@@ -101,6 +111,8 @@ Verify the local environment read-only: support directory permissions, `~/.confi
 ```sh
 doorman doctor [--repo OWNER/REPO [--pr 42]] [--require-bellhop] [--json] [--host github.com] [--config <path>]
 ```
+
+The `event_subscriptions` check lists your account's event subscriptions (up to 100) to report whether [event wake-ups](#event-wake-ups) are available. It warns when the account does not have the preview and is skipped when `events.enabled` is `false`.
 
 ### `doorman track`
 
@@ -152,6 +164,7 @@ Doorman reads your policy from `~/.config/doorman/config.json`. The file is opti
 - The only allowed base branch is `main`. `--base` defaults to `main`, and any other value is refused with exit `20`.
 - **No reviewer or score is checked**, unless the base branch's [`.doorman.json`](#repository-file-doormanjson) adds a reviewer.
 - No merge signal is required, the grace period is 45 seconds and the settle window is 15 seconds.
+- [Event wake-ups](#event-wake-ups) are on.
 
 A pass still needs no unresolved review thread and no change request from a maintainer on the current head, as well as the checks and, in the `merge` phase, GitHub's own merge requirements.
 
@@ -173,6 +186,7 @@ An omitted key takes its default.
 | `poll.max_consecutive_errors` | integer, 1 to 20 | `6` | `wait` exits `19` after this many incomplete or failed reads in a row. |
 | `policy.allow_head_config_diff` | boolean | `false` | When `false`, a PR that changes `.doorman.json` is refused with exit `20`. |
 | `notify.external_socket` | string | `""` | Bellhop's socket. Empty means `~/Library/Application Support/Bellhop/external.sock`; otherwise an absolute path of at most 103 bytes. |
+| `events.enabled` | boolean | `true` | `false` turns off [event wake-ups](#event-wake-ups) and the `doctor` check for them. Older versions of doorman reject a file with an `events` key, so remove it before downgrading. |
 | `hosts` | object | `github.com` defaults | Per-host rules. If present it must be non-empty, and `github.com` is its only allowed key. |
 
 The three poll intervals must satisfy `min_interval_seconds` <= `backoff_interval_seconds` <= `max_interval_seconds`.
@@ -278,6 +292,7 @@ This example sets every top-level and host key and uses all three reviewer modes
   },
   "policy": { "allow_head_config_diff": false },
   "notify": { "external_socket": "" },
+  "events": { "enabled": true },
   "hosts": {
     "github.com": {
       "allowed_base_branches": ["main"],

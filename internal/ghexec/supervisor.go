@@ -480,34 +480,43 @@ func (s *Supervisor) WaitBackground(ctx context.Context) error {
 	}
 }
 
-// Run executes gh with args under bounded resource slots, capture limits, and
-// stored-auth-safe timeout handling.
-func (s *Supervisor) Run(ctx context.Context, args []string) (Result, error) {
+// spawned is a started gh child whose slots and WaitGroup membership are now
+// owned by the caller's supervising goroutine.
+type spawned struct {
+	cmd        *exec.Cmd
+	proc       *childProc
+	hasToken   bool
+	stdout     *os.File
+	stderr     *os.File
+	closePipes func()
+}
+
+func (s *Supervisor) spawn(ctx context.Context, args []string) (*spawned, error) {
 	homeDir, err := s.resolveHomeDir()
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	ambient := s.effectiveAmbient()
 	env, hasToken, err := BuildEnv(homeDir, ambient)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	supportDir, err := s.resolveSupportDir(homeDir)
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	ghBin, err := s.resolveBinary(ambient["PATH"])
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
 	if err := ctx.Err(); err != nil {
-		return Result{}, err
+		return nil, err
 	}
 
 	// Reserve slots and WaitGroup membership atomically under s.mu so Close or
 	// ShutdownForExit can never race bgWG.Add / tokenWG.Add.
 	if !s.tryAcquireSlots(hasToken) {
-		return Result{}, ErrSlotsExhausted
+		return nil, ErrSlotsExhausted
 	}
 	releaseStartupFailure := func() {
 		s.releaseGHSlot(0)
@@ -521,14 +530,14 @@ func (s *Supervisor) Run(ctx context.Context, args []string) (Result, error) {
 	stdoutR, stdoutW, err := os.Pipe()
 	if err != nil {
 		releaseStartupFailure()
-		return Result{}, fmt.Errorf("create stdout pipe: %w", err)
+		return nil, fmt.Errorf("create stdout pipe: %w", err)
 	}
 	stderrR, stderrW, err := os.Pipe()
 	if err != nil {
 		_ = stdoutR.Close()
 		_ = stdoutW.Close()
 		releaseStartupFailure()
-		return Result{}, fmt.Errorf("create stderr pipe: %w", err)
+		return nil, fmt.Errorf("create stderr pipe: %w", err)
 	}
 
 	cmd := exec.Command(ghBin, args...)
@@ -546,7 +555,7 @@ func (s *Supervisor) Run(ctx context.Context, args []string) (Result, error) {
 		_ = stderrR.Close()
 		_ = stderrW.Close()
 		releaseStartupFailure()
-		return Result{}, fmt.Errorf("start gh: %w", err)
+		return nil, fmt.Errorf("start gh: %w", err)
 	}
 
 	_ = stdoutW.Close()
@@ -555,19 +564,62 @@ func (s *Supervisor) Run(ctx context.Context, args []string) (Result, error) {
 	pid := cmd.Process.Pid
 	s.recordPID(pid)
 
-	proc := &childProc{
-		pid:          pid,
-		processGroup: hasToken,
-		waitDone:     make(chan struct{}),
-	}
-
-	var closePipesOnce sync.Once
-	closePipes := func() {
-		closePipesOnce.Do(func() {
+	return &spawned{
+		cmd: cmd,
+		proc: &childProc{
+			pid:          pid,
+			processGroup: hasToken,
+			waitDone:     make(chan struct{}),
+		},
+		hasToken: hasToken,
+		stdout:   stdoutR,
+		stderr:   stderrR,
+		closePipes: sync.OnceFunc(func() {
 			_ = stdoutR.Close()
 			_ = stderrR.Close()
-		})
+		}),
+	}, nil
+}
+
+// reap waits for the child, frees its gh slot, and reclaims the drain slot after
+// DescendantGrace if a leaked descendant still holds stdout or stderr open.
+func (s *Supervisor) reap(c *spawned, drainDone <-chan struct{}) {
+	err := c.cmd.Wait()
+	s.releaseGHSlot(c.proc.pid)
+	c.proc.markReaped(err)
+
+	select {
+	case <-drainDone:
+		return
+	default:
 	}
+	// ShutdownForExit waits for token-mode invocations, so a held pipe would
+	// delay the exit by the whole grace. A nil channel leaves stored auth alone.
+	var exitCh <-chan struct{}
+	if c.hasToken {
+		exitCh = s.exitCh
+	}
+	graceTimer := s.clock.NewTimer(s.descendantGrace)
+	defer graceTimer.Stop()
+	select {
+	case <-drainDone:
+		return
+	case <-graceTimer.C():
+	case <-exitCh:
+	case <-s.stopCh:
+	}
+	c.closePipes()
+	<-drainDone
+}
+
+// Run executes gh with args under bounded resource slots, capture limits, and
+// stored-auth-safe timeout handling.
+func (s *Supervisor) Run(ctx context.Context, args []string) (Result, error) {
+	c, err := s.spawn(ctx, args)
+	if err != nil {
+		return Result{}, err
+	}
+	proc, hasToken, closePipes := c.proc, c.hasToken, c.closePipes
 
 	var stdoutBuf bytes.Buffer
 	var stderrBuf bytes.Buffer
@@ -599,11 +651,11 @@ func (s *Supervisor) Run(ctx context.Context, args []string) (Result, error) {
 			pipeWG.Add(2)
 			go func() {
 				defer pipeWG.Done()
-				stdoutOversize = drainBounded(stdoutR, &stdoutBuf, s.maxCaptureBytes)
+				stdoutOversize = drainBounded(c.stdout, &stdoutBuf, s.maxCaptureBytes)
 			}()
 			go func() {
 				defer pipeWG.Done()
-				_ = drainBounded(stderrR, &stderrBuf, s.maxStderrBytes)
+				_ = drainBounded(c.stderr, &stderrBuf, s.maxStderrBytes)
 			}()
 			pipeWG.Wait()
 			closePipes()
@@ -616,29 +668,7 @@ func (s *Supervisor) Run(ctx context.Context, args []string) (Result, error) {
 		localWG.Add(1)
 		go func() {
 			defer localWG.Done()
-			err := cmd.Wait()
-			s.releaseGHSlot(pid)
-			proc.markReaped(err)
-
-			// Reclaim drain slot after DescendantGrace if a leaked descendant still
-			// holds stdout or stderr open after the gh child itself has exited.
-			select {
-			case <-drainDone:
-				return
-			default:
-			}
-			graceTimer := s.clock.NewTimer(s.descendantGrace)
-			select {
-			case <-drainDone:
-				graceTimer.Stop()
-			case <-graceTimer.C():
-				closePipes()
-				<-drainDone
-			case <-s.stopCh:
-				graceTimer.Stop()
-				closePipes()
-				<-drainDone
-			}
+			s.reap(c, drainDone)
 		}()
 
 		detached := <-detachCh
@@ -744,14 +774,7 @@ func buildRunResult(stdout, stderr []byte, oversize bool, waitErr error) (Result
 		Stderr:   append([]byte(nil), stderr...),
 		Oversize: oversize,
 	}
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			res.ExitCode = exitErr.ExitCode()
-		} else {
-			res.ExitCode = -1
-		}
-	}
+	res.ExitCode = exitStatus(waitErr)
 	if oversize {
 		return res, ErrResponseOversize
 	}
@@ -762,6 +785,18 @@ func buildRunResult(stdout, stderr []byte, oversize bool, waitErr error) (Result
 		}
 	}
 	return res, nil
+}
+
+// exitStatus maps a Wait error to a status, -1 when there is no exit code.
+func exitStatus(waitErr error) int {
+	if waitErr == nil {
+		return 0
+	}
+	var exitErr *exec.ExitError
+	if errors.As(waitErr, &exitErr) {
+		return exitErr.ExitCode()
+	}
+	return -1
 }
 
 func drainBounded(r io.Reader, dst *bytes.Buffer, limit int) bool {

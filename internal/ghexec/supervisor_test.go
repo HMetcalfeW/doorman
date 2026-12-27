@@ -25,6 +25,11 @@ import (
 	"github.com/HMetcalfeW/doorman/internal/transportguard"
 )
 
+// testFailsafe only bounds a failing test. It is long because a loaded machine
+// can take seconds to start a shell, and a test that gives up before Run has
+// detached leaves Close waiting for that child.
+const testFailsafe = time.Minute
+
 type fakeFileInfo struct {
 	name string
 	mode fs.FileMode
@@ -98,7 +103,7 @@ func (c *fakeClock) NewTimer(d time.Duration) Timer {
 
 func (c *fakeClock) WaitForTimer(t *testing.T, want time.Duration) {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
+	deadline := time.After(testFailsafe)
 	for {
 		select {
 		case got := <-c.created:
@@ -139,15 +144,25 @@ func (c *fakeClock) Advance(d time.Duration) {
 func writeFakeScript(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
-		t.Fatalf("write fake script: %v", err)
-	}
+	writeExecutable(t, p, "#!/bin/sh\n"+body+"\n")
 	return p
+}
+
+// writeExecutable writes a file that a test goes on to run. A child forked while
+// the file is open for writing inherits the descriptor, and Linux then fails the
+// exec with ETXTBSY, so forks are held off until the file is closed.
+func writeExecutable(t *testing.T, path, content string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+		t.Fatalf("write executable: %v", err)
+	}
 }
 
 func waitCondition(t *testing.T, desc string, pred func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(testFailsafe)
 	for time.Now().Before(deadline) {
 		if pred() {
 			return
@@ -556,7 +571,7 @@ exit 0
 		if string(out.res.Stdout) != "parent-done" {
 			t.Fatalf("stdout = %q, want parent-done", string(out.res.Stdout))
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testFailsafe):
 		t.Fatal("timed out waiting for Run to finish after descendant grace")
 	}
 
@@ -637,7 +652,7 @@ while IFS= read -r _ < %q; do :; done
 		if !errors.Is(err, ErrTimedOut) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("got err %v, want ErrTimedOut wrapping DeadlineExceeded", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(testFailsafe):
 		t.Fatal("timed out waiting for Run to return on caller timeout")
 	}
 
@@ -730,7 +745,7 @@ while IFS= read -r _ < %q; do :; done
 			if !errors.Is(err, ErrTimedOut) {
 				t.Fatalf("run %d: got %v, want ErrTimedOut", i, err)
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(testFailsafe):
 			t.Fatalf("run %d: timed out waiting for detach", i)
 		}
 	}
@@ -1244,6 +1259,68 @@ while IFS= read -r _ < %q; do :; done
 		sup.ShutdownForExit()
 		if st := sup.Stats(); st.ActiveGHSlots != 0 || st.ActiveDrainSlots != 0 {
 			t.Fatalf("expected token-mode child reaped by ShutdownForExit, stats=%+v", st)
+		}
+	})
+
+	// The parent exits at once and leaves a descendant holding stdout until the
+	// gate opens. The fake clock is never advanced past the descendant grace.
+	runWithHeldPipe := func(t *testing.T, ambient map[string]string) (*Supervisor, *os.File, <-chan Result) {
+		t.Helper()
+		path, gate := newGate(t)
+		pidFile := filepath.Join(t.TempDir(), "desc.pid")
+		script := writeFakeScript(t, t.TempDir(), "gh", fmt.Sprintf(`
+printf 'parent'
+( IFS= read -r _ < %q; printf ' late' ) &
+echo $! > %q
+`, path, pidFile))
+		clk := newFakeClock(time.Unix(1700000000, 0))
+		sup := NewSupervisor(Options{
+			GHBinary:   script,
+			HomeDir:    t.TempDir(),
+			AmbientEnv: ambient,
+			Clock:      clk,
+		})
+		t.Cleanup(func() {
+			killFromPIDFile(pidFile)
+			sup.Close()
+		})
+		done := make(chan Result, 1)
+		go func() {
+			res, err := sup.Run(context.Background(), nil)
+			if err != nil {
+				t.Errorf("Run: %v", err)
+			}
+			done <- res
+		}()
+		clk.WaitForTimer(t, DefaultDescendantGrace)
+		return sup, gate, done
+	}
+	awaitResult := func(t *testing.T, done <-chan Result) Result {
+		t.Helper()
+		select {
+		case res := <-done:
+			return res
+		case <-time.After(testFailsafe):
+			t.Fatal("Run did not return")
+			return Result{}
+		}
+	}
+
+	t.Run("ShutdownForExit closes the pipes of a reaped token-mode child", func(t *testing.T) {
+		t.Parallel()
+		sup, _, done := runWithHeldPipe(t, map[string]string{"GH_TOKEN": "tok_test"})
+		shutdownForExit(t, sup)
+		awaitResult(t, done)
+		requireSlotsFree(t, sup)
+	})
+
+	t.Run("ShutdownForExit leaves a reaped stored-auth child's pipes open", func(t *testing.T) {
+		t.Parallel()
+		sup, gate, done := runWithHeldPipe(t, map[string]string{})
+		shutdownForExit(t, sup)
+		openGate(t, gate)
+		if res := awaitResult(t, done); string(res.Stdout) != "parent late" {
+			t.Fatalf("stdout = %q, want the descendant's later output", res.Stdout)
 		}
 	})
 

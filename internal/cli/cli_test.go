@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -1430,4 +1431,240 @@ func TestVersionHelpDefaultsAndStageBWithholding(t *testing.T) {
 			t.Fatalf("doctor bad config + missing gh got %d, want 20", code)
 		}
 	})
+}
+
+func TestWaitRejectsBadInput(t *testing.T) {
+	t.Parallel()
+
+	good := []string{"wait", "--repo", "owner/repo", "--pr", "42", "--head", cliHeadOID, "--phase", "review"}
+	cases := []struct {
+		name  string
+		extra []string
+		deps  func(*Dependencies)
+		want  string
+	}{
+		{name: "positional argument", extra: []string{"extra"}, want: "positional"},
+		{name: "host", extra: []string{"--host", "example.com"}, want: "host"},
+		{name: "repo id", extra: []string{"--repo-id", "abc"}, want: "repo-id"},
+		{name: "pr", extra: []string{"--pr", "0"}, want: "--pr"},
+		{name: "head", extra: []string{"--head", "abc"}, want: "--head"},
+		{name: "phase", extra: []string{"--phase", "later"}, want: "phase"},
+		{name: "timeout", extra: []string{"--timeout", "-1s"}, want: "--timeout"},
+		{name: "base", extra: []string{"--base", "release"}, want: "release"},
+		{name: "repo", extra: []string{"--repo", "nope"}, want: "OWNER/REPO"},
+		{name: "config", extra: []string{"--config", "relative.json"}, want: "config"},
+		{name: "home", want: "home directory", deps: func(d *Dependencies) {
+			d.HomeDir = func() (string, error) { return "", errors.New("no home") }
+		}},
+		{name: "fetcher", want: "no fetcher", deps: func(d *Dependencies) {
+			d.FetcherFactory = func(FetcherOptions) (github.SnapshotFetcher, func(), error) {
+				return nil, nil, errors.New("no fetcher")
+			}
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ff := &fakeFetcher{}
+			deps := makeTestDeps(t, t.TempDir(), newFakeClock(1700000000), ff)
+			if tc.deps != nil {
+				tc.deps(&deps)
+			}
+			var stdout, stderr bytes.Buffer
+			args := append(append([]string{}, good...), tc.extra...)
+			if code := Run(args, &stdout, &stderr, deps); code != ExitPolicyError {
+				t.Fatalf("exit = %d, want %d (stderr=%q)", code, ExitPolicyError, stderr.String())
+			}
+			if stdout.Len() != 0 || !strings.Contains(stderr.String(), tc.want) {
+				t.Errorf("stdout = %q, stderr = %q, want %q on stderr", stdout.String(), stderr.String(), tc.want)
+			}
+			if ff.FetchCalls() != 0 {
+				t.Errorf("fetches = %d, want 0", ff.FetchCalls())
+			}
+		})
+	}
+}
+
+func TestWaitWaitsOutRefusedPolls(t *testing.T) {
+	t.Parallel()
+
+	const start = int64(1700000000)
+	limited := func(after int64) error {
+		return &github.RateLimitedError{NextAllowedAtUnix: start + after, Reason: "http_429"}
+	}
+	partial := func(s *eval.PRSnapshot) {
+		s.Complete, s.IncompleteReasons = false, []string{"partial"}
+	}
+	closed := func(s *eval.PRSnapshot) { s.State = "CLOSED" }
+
+	type poll struct {
+		err error
+		mut func(*eval.PRSnapshot)
+	}
+	cases := []struct {
+		name     string
+		cooldown int64
+		polls    []poll
+		args     []string
+		code     int
+		sleeps   []time.Duration
+	}{
+		{name: "cool-down then a poll", cooldown: 40, polls: []poll{{mut: closed}}, code: eval.ExitClosed, sleeps: []time.Duration{40 * time.Second}},
+		{name: "cool-down past the time-out", cooldown: 600, code: ExitTimeout, sleeps: []time.Duration{2 * time.Minute}},
+		{name: "rate limited then a poll", polls: []poll{{err: limited(50)}, {mut: closed}}, code: eval.ExitClosed, sleeps: []time.Duration{50 * time.Second}},
+		{name: "rate limited past the time-out", polls: []poll{{err: limited(600)}}, code: ExitTimeout, sleeps: []time.Duration{2 * time.Minute}},
+		{name: "rate limited with no target", polls: []poll{{err: limited(0)}}, args: []string{"--timeout", "20s"}, code: ExitTimeout, sleeps: []time.Duration{20 * time.Second}},
+		{name: "incomplete too often", polls: []poll{{mut: partial}}, args: []string{"--timeout", "10m"}, code: ExitIncompleteSnapshot, sleeps: []time.Duration{30 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second, 30 * time.Second}},
+		{name: "incomplete until the time-out", polls: []poll{{mut: partial}}, args: []string{"--timeout", "45s"}, code: ExitTimeout, sleeps: []time.Duration{30 * time.Second, 15 * time.Second}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			home := t.TempDir()
+			clk := newFakeClock(start)
+			if tc.cooldown > 0 {
+				if _, err := waitBudget(t, home).RecordCooldown(start+tc.cooldown, "http_429", start); err != nil {
+					t.Fatalf("RecordCooldown: %v", err)
+				}
+			}
+			calls := 0
+			ff := &fakeFetcher{fetchPRFn: func(_ context.Context, req github.FetchRequest) (github.FetchResult, error) {
+				next := tc.polls[min(calls, len(tc.polls)-1)]
+				calls++
+				if next.err != nil {
+					return github.FetchResult{}, next.err
+				}
+				return makeGreenFetchResult(t, req, next.mut), nil
+			}}
+			args := append([]string{
+				"wait", "--repo", "owner/repo", "--pr", "42", "--head", cliHeadOID, "--phase", "review", "--timeout", "2m",
+			}, tc.args...)
+			var stdout, stderr bytes.Buffer
+			if code := Run(args, &stdout, &stderr, makeTestDeps(t, home, clk, ff)); code != tc.code {
+				t.Fatalf("exit = %d, want %d (stdout=%q stderr=%q)", code, tc.code, stdout.String(), stderr.String())
+			}
+			if !slices.Equal(clk.sleeps, tc.sleeps) {
+				t.Errorf("sleeps = %v, want %v", clk.sleeps, tc.sleeps)
+			}
+		})
+	}
+
+	t.Run("a signal ends a cool-down sleep", func(t *testing.T) {
+		t.Parallel()
+		for _, cooldown := range []int64{40, 600} {
+			home := t.TempDir()
+			if _, err := waitBudget(t, home).RecordCooldown(start+cooldown, "http_429", start); err != nil {
+				t.Fatalf("RecordCooldown: %v", err)
+			}
+			signals := make(chan os.Signal, 1)
+			clk := &scriptClock{t: t, now: time.Unix(start, 0).UTC(), steps: []clockStep{{
+				at: time.Second,
+				run: func() bool {
+					signals <- syscall.SIGINT
+					return true
+				},
+			}}}
+			deps := makeTestDeps(t, home, clk, &fakeFetcher{})
+			deps.SignalCh = signals
+			var stdout, stderr bytes.Buffer
+			code := Run([]string{"wait", "--repo", "owner/repo", "--pr", "42", "--head", cliHeadOID, "--phase", "review", "--timeout", "2m"}, &stdout, &stderr, deps)
+			if code != ExitSIGINT || stdout.Len() != 0 {
+				t.Errorf("cool-down %ds: exit = %d, stdout = %q", cooldown, code, stdout.String())
+			}
+		}
+	})
+
+	t.Run("an unreadable cool-down file stops the wait", func(t *testing.T) {
+		t.Parallel()
+		home := t.TempDir()
+		if err := os.Symlink(filepath.Join(home, "elsewhere"), waitBudget(t, home).BudgetPath()); err != nil {
+			t.Fatalf("symlink: %v", err)
+		}
+		ff := &fakeFetcher{}
+		var stdout, stderr bytes.Buffer
+		code := Run([]string{"wait", "--repo", "owner/repo", "--pr", "42", "--head", cliHeadOID, "--phase", "review"}, &stdout, &stderr, makeTestDeps(t, home, newFakeClock(start), ff))
+		if code != ExitPolicyError || ff.FetchCalls() != 0 {
+			t.Errorf("exit = %d, fetches = %d (stderr=%q)", code, ff.FetchCalls(), stderr.String())
+		}
+	})
+}
+
+func waitBudget(t *testing.T, home string) *budget.Store {
+	t.Helper()
+	supportDir, err := ghexec.EnsureSupportDir(home)
+	if err != nil {
+		t.Fatalf("EnsureSupportDir: %v", err)
+	}
+	store, err := budget.NewStore(supportDir, config.DefaultHost)
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	return store
+}
+
+func TestComputePollInterval(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		poll      config.PollConfig
+		unchanged int64
+		random    float64
+		want      time.Duration
+	}{
+		{"default base", config.PollConfig{}, 0, 0.5, 30 * time.Second},
+		{"backed off", config.PollConfig{MinIntervalSeconds: 30, BackoffAfterUnchanged: 5, BackoffIntervalSeconds: 60}, 5, 0.5, time.Minute},
+		{"not yet backed off", config.PollConfig{MinIntervalSeconds: 30, BackoffAfterUnchanged: 5, BackoffIntervalSeconds: 60}, 4, 0.5, 30 * time.Second},
+		{"base over the maximum", config.PollConfig{MinIntervalSeconds: 60, MaxIntervalSeconds: 40}, 0, 0.5, 40 * time.Second},
+		{"jitter over the maximum", config.PollConfig{MinIntervalSeconds: 40, MaxIntervalSeconds: 40}, 0, 1, 40 * time.Second},
+		{"random below range", config.PollConfig{MinIntervalSeconds: 10}, 0, -1, 8 * time.Second},
+		{"random above range", config.PollConfig{MinIntervalSeconds: 10}, 0, 2, 12 * time.Second},
+		{"at least a second", config.PollConfig{MinIntervalSeconds: 1}, 0, 0, time.Second},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := computePollInterval(tc.poll, tc.unchanged, tc.random); got != tc.want {
+				t.Errorf("interval = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestUpdateCommentHighWater(t *testing.T) {
+	t.Parallel()
+
+	policy := config.HostPolicy{Reviewers: []config.ReviewerRule{
+		{Name: "other", Mode: "native_review"},
+		{Name: "score", Mode: config.ReviewerModeCommentScore, ActorType: "Bot", DatabaseID: 7},
+	}}
+	scorer := &eval.Actor{TypeName: "Bot", DatabaseID: 7}
+	comment := func(id uint64, created int64, author *eval.Actor) eval.IssueComment {
+		return eval.IssueComment{FullDatabaseID: id, CreatedAtUnix: created, Author: author}
+	}
+	hw := map[string]eval.CommentHighWater{}
+
+	updateCommentHighWater(hw, cliHeadOID, policy, eval.PRSnapshot{IssueComments: []eval.IssueComment{
+		comment(9, 90, nil), comment(8, 80, &eval.Actor{TypeName: "User", DatabaseID: 7}),
+	}})
+	if len(hw) != 0 {
+		t.Fatalf("others' comments were recorded: %+v", hw)
+	}
+
+	updateCommentHighWater(hw, cliHeadOID, policy, eval.PRSnapshot{IssueComments: []eval.IssueComment{
+		comment(5, 50, scorer), comment(3, 30, scorer),
+	}})
+	want := eval.CommentHighWater{ExpectedHead: cliHeadOID, MaxSeenFullDatabaseID: 5, MaxSeenCommentCreatedAtUnix: 50}
+	if len(hw) != 1 || hw["score"] != want {
+		t.Fatalf("high water = %+v, want %+v", hw, want)
+	}
+
+	updateCommentHighWater(hw, cliOtherOID, policy, eval.PRSnapshot{IssueComments: []eval.IssueComment{comment(2, 20, scorer)}})
+	want = eval.CommentHighWater{ExpectedHead: cliOtherOID, MaxSeenFullDatabaseID: 2, MaxSeenCommentCreatedAtUnix: 20}
+	if hw["score"] != want {
+		t.Errorf("high water after a new head = %+v, want %+v", hw["score"], want)
+	}
 }

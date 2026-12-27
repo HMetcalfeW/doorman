@@ -99,6 +99,11 @@ type NotifyConfig struct {
 	ExternalSocket string `json:"external_socket"`
 }
 
+// EventsConfig controls GitHub event wake-ups.
+type EventsConfig struct {
+	Enabled bool `json:"enabled"`
+}
+
 // RequiredCheckRule identifies one required CI check or commit status context.
 type RequiredCheckRule struct {
 	Name               string    `json:"name"`
@@ -183,6 +188,7 @@ type UserConfig struct {
 	Poll                  PollConfig            `json:"poll"`
 	Policy                PolicyConfig          `json:"policy"`
 	Notify                NotifyConfig          `json:"notify"`
+	Events                EventsConfig          `json:"events"`
 	Hosts                 map[string]HostPolicy `json:"hosts"`
 }
 
@@ -237,6 +243,7 @@ func DefaultUserConfig() UserConfig {
 			MaxIntervalSeconds:     90,
 			MaxConsecutiveErrors:   6,
 		},
+		Events: EventsConfig{Enabled: true},
 		Hosts: map[string]HostPolicy{
 			DefaultHost: DefaultHostPolicy(),
 		},
@@ -376,7 +383,7 @@ func sha256Hex(data []byte) string {
 var (
 	userTopAllowedKeys = keySet(
 		"schema", "grace_after_push_seconds", "settle_window_seconds",
-		"poll", "policy", "notify", "hosts",
+		"poll", "policy", "notify", "events", "hosts",
 	)
 	pollAllowedKeys = keySet(
 		"min_interval_seconds", "backoff_after_unchanged",
@@ -385,6 +392,7 @@ var (
 	)
 	policyAllowedKeys = keySet("allow_head_config_diff")
 	notifyAllowedKeys = keySet("external_socket")
+	eventsAllowedKeys = keySet("enabled")
 	hostAllowedKeys   = keySet(
 		"allowed_base_branches", "checks", "allow_pr_workflow_reviewer",
 		"threads", "reviewers", "merge_signal",
@@ -444,6 +452,11 @@ func ParseUserConfig(data []byte) (UserConfig, error) {
 	}
 	if v, exists := obj["notify"]; exists {
 		if cfg.Notify, err = parseNotifyConfig(v); err != nil {
+			return UserConfig{}, err
+		}
+	}
+	if v, exists := obj["events"]; exists {
+		if cfg.Events, err = parseEventsConfig(v, cfg.Events); err != nil {
 			return UserConfig{}, err
 		}
 	}
@@ -586,6 +599,21 @@ func parseNotifyConfig(val strictjson.Value) (NotifyConfig, error) {
 		return NotifyConfig{}, fmt.Errorf("%w: invalid notify.external_socket", ErrInvalidConfig)
 	}
 	return NotifyConfig{ExternalSocket: sock}, nil
+}
+
+func parseEventsConfig(val strictjson.Value, base EventsConfig) (EventsConfig, error) {
+	obj, ok := val.Object()
+	if !ok {
+		return EventsConfig{}, fmt.Errorf("%w: events must be an object", ErrInvalidConfig)
+	}
+	if err := checkAllowedKeys(obj, eventsAllowedKeys, "events"); err != nil {
+		return EventsConfig{}, err
+	}
+	enabled, err := optionalBool(obj, "enabled", base.Enabled)
+	if err != nil {
+		return EventsConfig{}, err
+	}
+	return EventsConfig{Enabled: enabled}, nil
 }
 
 func parseHosts(val strictjson.Value) (map[string]HostPolicy, error) {
