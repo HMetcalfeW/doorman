@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/HMetcalfeW/doorman/internal/budget"
 	"github.com/HMetcalfeW/doorman/internal/config"
+	"github.com/HMetcalfeW/doorman/internal/events"
 	"github.com/HMetcalfeW/doorman/internal/ghexec"
 	"github.com/HMetcalfeW/doorman/internal/github"
 	"github.com/HMetcalfeW/doorman/internal/strictjson"
@@ -24,6 +26,8 @@ const (
 	minGHMajor        = 2
 	minGHMinor        = 106
 	maxHeartbeatBytes = 32768
+	// Above gh's default page of 30, so that the count says something.
+	eventListLimit = 100
 )
 
 var ghVersionRegex = regexp.MustCompile(`gh version (\d+)\.(\d+)\.(\d+)`)
@@ -92,7 +96,7 @@ func runDoctor(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 		Schema: "doorman.doctor.v1",
 		Host:   *hostFlag,
 		OK:     true,
-		Checks: make([]DoctorCheck, 0, 8),
+		Checks: make([]DoctorCheck, 0, 9),
 	}
 	addCheck := func(c DoctorCheck) {
 		if c.Status == "fail" {
@@ -284,7 +288,20 @@ func runDoctor(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 		}
 	}
 
-	// 7. Ping Bellhop external.sock (informational unless --require-bellhop).
+	// 7. Report whether the account has the events that wake `wait`.
+	if cfgErr == nil {
+		if !userCfg.Events.Enabled {
+			addCheck(DoctorCheck{Name: "event_subscriptions", Status: "skip", Detail: "events.enabled is false"})
+		} else if ghRunner != nil {
+			check := checkEventSubscriptions(ctx, ghRunner)
+			if code := sigExitCode(); code != 0 {
+				return code
+			}
+			addCheck(check)
+		}
+	}
+
+	// 8. Ping Bellhop external.sock (informational unless --require-bellhop).
 	sockPath := ""
 	if cfgErr == nil && userCfg.Notify.ExternalSocket != "" {
 		sockPath = userCfg.Notify.ExternalSocket
@@ -310,6 +327,42 @@ func runDoctor(args []string, stdout, stderr io.Writer, deps Dependencies) int {
 	}
 
 	return emitDoctorReport(stdout, report, *jsonFlag)
+}
+
+// checkEventSubscriptions never fails the report, as events are optional.
+func checkEventSubscriptions(ctx context.Context, runner ghexec.Runner) DoctorCheck {
+	res, err := runner.Run(ctx, []string{
+		"event", "subscription", "list", "--limit", strconv.Itoa(eventListLimit), "--json", "id",
+	})
+	// Entries stay undecoded, as no id may reach the report.
+	var listed []json.RawMessage
+	if err == nil {
+		err = json.Unmarshal(res.Stdout, &listed)
+	}
+	if err != nil {
+		return eventsUnavailable(err)
+	}
+	count := strconv.Itoa(len(listed))
+	if len(listed) >= eventListLimit {
+		count = fmt.Sprintf("%d or more", eventListLimit)
+	}
+	return DoctorCheck{Name: "event_subscriptions", Status: "pass", Detail: fmt.Sprintf("available, %s listed", count)}
+}
+
+// eventsUnavailable names the failure by its fallback word alone, so that no gh
+// text reaches the report.
+func eventsUnavailable(err error) DoctorCheck {
+	status, stderr := -1, []byte(nil)
+	var exitErr *ghexec.ExitError
+	if errors.As(err, &exitErr) {
+		status, stderr = exitErr.ExitCode, exitErr.Stderr
+	}
+	word := events.FallbackWord(status, stderr)
+	check := DoctorCheck{Name: "event_subscriptions", Status: "warn", Detail: fmt.Sprintf("unavailable (%s)", word)}
+	if word == events.WordNotEnabled {
+		check.Guidance = "This account does not have the event subscriptions preview. Set events.enabled to false in ~/.config/doorman/config.json to silence wait's events message; wait polls either way."
+	}
+	return check
 }
 
 const maxVersionSnippetBytes = 80

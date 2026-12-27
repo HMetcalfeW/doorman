@@ -24,7 +24,7 @@ const (
 	eventReadMinLeft = 3 * time.Second
 	eventReadLimit   = 20
 
-	eventsUnavailable = "doorman wait: events unavailable (%s); polling\n"
+	unavailableLine = "doorman wait: events unavailable (%s); polling\n"
 )
 
 // waitEvents lets pull request events end a wait before its next poll. It reads
@@ -91,7 +91,7 @@ func newWaitEvents(
 	}
 	fetcher, closeFetcher, err := deps.EventFetcherFactory(opts)
 	if err != nil {
-		fmt.Fprintf(stderr, eventsUnavailable, events.WordStreamDied)
+		fmt.Fprintf(stderr, unavailableLine, events.WordStreamDied)
 		return nil
 	}
 	// A cancelled read can outlive its sleep, so it must not share the map the
@@ -394,5 +394,5 @@ func (w *waitEvents) listenerExited(now time.Time) {
 func (w *waitEvents) fallBack(word events.Word) {
 	w.off = true
 	w.endRead()
-	fmt.Fprintf(w.stderr, eventsUnavailable, word)
+	fmt.Fprintf(w.stderr, unavailableLine, word)
 }
