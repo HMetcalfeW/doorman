@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -82,6 +83,10 @@ type scriptClock struct {
 	now    time.Time
 	sleeps []time.Duration
 	steps  []clockStep
+	// sleeping is the context of the latest sleep.
+	sleeping context.Context
+	// short is how far the next sleep that runs out stops before its end.
+	short time.Duration
 }
 
 func (c *scriptClock) Now() time.Time {
@@ -100,6 +105,7 @@ func (c *scriptClock) Sleep(ctx context.Context, d time.Duration) error {
 	}
 	c.mu.Lock()
 	c.sleeps = append(c.sleeps, d)
+	c.sleeping = ctx
 	end := c.now.Add(d)
 	for len(c.steps) > 0 {
 		step := c.steps[0]
@@ -122,9 +128,34 @@ func (c *scriptClock) Sleep(ctx context.Context, d time.Duration) error {
 		}
 		c.mu.Lock()
 	}
-	c.now = end
+	c.now = end.Add(-c.short)
+	c.short = 0
 	c.mu.Unlock()
 	return ctx.Err()
+}
+
+// stepBack moves the wall clock back, as a time correction would.
+func (c *scriptClock) stepBack(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(-d)
+}
+
+// holdForLine holds time still until the listener's buffered lines have been
+// taken in, and reports whether one of them cut the sleep. The junk line queued
+// behind them is taken only if none did.
+func (c *scriptClock) holdForLine(lines chan []byte) bool {
+	c.mu.Lock()
+	ctx := c.sleeping
+	c.mu.Unlock()
+	lines <- []byte("junk")
+	for deadline := time.Now().Add(rigFailsafe); len(lines) > 0 && ctx.Err() == nil; runtime.Gosched() {
+		if time.Now().After(deadline) {
+			c.t.Error("buffered lines were never taken")
+			break
+		}
+	}
+	return ctx.Err() != nil
 }
 
 // awaitCut holds time still while pending input cuts a poll sleep. Input taken
@@ -721,8 +752,15 @@ func TestWaitEventReadTiming(t *testing.T) {
 			r.source.current().lines <- []byte(wakeLine)
 			return false
 		})
+		// Hold the clock in the sleep after the poll, where a kept line would cut it.
+		r.step(50*s+time.Millisecond, true, func() bool {
+			return r.clk.holdForLine(r.source.current().lines)
+		})
 		r.wantExit(r.run(), eval.ExitMerged, 80)
 		assertDurations(t, "sleeps", r.clk.sleeps, 30, 20, 30)
+		if n := r.reads.count(); n != 0 {
+			t.Errorf("reads = %d, want 0", n)
+		}
 	})
 
 	t.Run("an event during a poll is read in the next sleep", func(t *testing.T) {
@@ -744,12 +782,17 @@ func TestWaitEventReadTiming(t *testing.T) {
 	t.Run("none in a cool-down", func(t *testing.T) {
 		t.Parallel()
 		r := newWaitRig(t)
+		r.readState = changing(14*s, statePending, stateMerged)
 		r.coolDown(2*s, 5*s)
 		r.event(1 * s)
-		// A read at 4s would have put this one off until 14s.
 		r.event(6 * s)
 		r.read(6 * s)
-		r.wantExit(r.run(), eval.ExitMerged, 6)
+		// The next read is 10s after the one at 6s. After a read at 4s it would
+		// be due at 14s, and the sleeps would differ.
+		r.event(7 * s)
+		r.read(16 * s)
+		r.wantExit(r.run(), eval.ExitMerged, 16)
+		assertDurations(t, "sleeps", r.clk.sleeps, 30, 3, 26, 24, 24, 9, 14)
 	})
 
 	t.Run("none after a read is rate limited, and no new listener", func(t *testing.T) {
@@ -955,7 +998,84 @@ func TestWaitEventsSwitch(t *testing.T) {
 		if err != nil || fetcher == nil || closeFetcher == nil {
 			t.Fatalf("EventFetcherFactory: (%v, %v)", fetcher, err)
 		}
+		// The limit is private, and using a default supervisor would run the
+		// installed gh, so it is read by reflection.
+		slots := func(supervisor reflect.Value) int64 {
+			return supervisor.Elem().FieldByName("maxActiveGH").Int()
+		}
+		if n := slots(reflect.ValueOf(def.EventSource)); n != 1 {
+			t.Errorf("listener slots = %d, want 1", n)
+		}
+		runner := reflect.ValueOf(fetcher).Elem().FieldByName("runner").Elem()
+		if n := slots(runner); n != 1 {
+			t.Errorf("event read slots = %d, want 1", n)
+		}
 		closeFetcher()
+	})
+}
+
+// steppingSource steps the clock back while its listener starts.
+type steppingSource struct {
+	*fakeSource
+	by time.Duration
+}
+
+func (f steppingSource) Start(ctx context.Context, args []string) (ghexec.Stream, error) {
+	f.clk.stepBack(f.by)
+	return f.fakeSource.Start(ctx, args)
+}
+
+func TestWaitEventSleepAndTheClock(t *testing.T) {
+	t.Parallel()
+
+	// mergedOnSecondPoll goes by count, as a stepped clock upsets elapsed times.
+	mergedOnSecondPoll := func() func(time.Duration) (prState, error) {
+		polls := 0
+		return func(time.Duration) (prState, error) {
+			polls++
+			if polls == 1 {
+				return statePending, nil
+			}
+			return stateMerged, nil
+		}
+	}
+
+	t.Run("a clock stepped back does not stretch a cut sleep", func(t *testing.T) {
+		t.Parallel()
+		r := newWaitRig(t)
+		r.pollState = mergedOnSecondPoll()
+		r.step(1*s, true, func() bool {
+			r.clk.stepBack(10 * time.Minute)
+			// Another line 10s on, in the stepped clock's time.
+			r.event(r.clk.elapsed() + 10*s)
+			r.source.current().lines <- []byte(wakeLine)
+			return true
+		})
+		if code := r.run(); code != eval.ExitMerged {
+			t.Fatalf("exit = %d, want %d (stderr=%q)", code, eval.ExitMerged, r.stderr.String())
+		}
+		// The second cut leaves what remains of the 30s, not all of it again.
+		assertDurations(t, "sleeps", r.clk.sleeps, 30, 3, 27, 20)
+	})
+
+	t.Run("nor one stepped back while the listener starts", func(t *testing.T) {
+		t.Parallel()
+		r := newWaitRig(t)
+		r.pollState = mergedOnSecondPoll()
+		r.deps.EventSource = steppingSource{fakeSource: r.source, by: 10 * time.Minute}
+		if code := r.run(); code != eval.ExitMerged {
+			t.Fatalf("exit = %d, want %d (stderr=%q)", code, eval.ExitMerged, r.stderr.String())
+		}
+		assertDurations(t, "sleeps", r.clk.sleeps, 30)
+	})
+
+	t.Run("a timer that fires just short still ends the sleep", func(t *testing.T) {
+		t.Parallel()
+		r := newWaitRig(t)
+		r.pollState = mergedOnSecondPoll()
+		r.clk.short = time.Millisecond
+		r.wantExit(r.run(), eval.ExitMerged, 29)
+		assertDurations(t, "sleeps", r.clk.sleeps, 30)
 	})
 }
 

@@ -156,14 +156,21 @@ func (w *waitEvents) notePending(policy config.EffectivePolicy, stageB eval.Stag
 // ctx is cancelled, or the exit code of a verdict an event read found.
 func (w *waitEvents) pause(ctx context.Context, end, deadline time.Time) int {
 	defer w.endRead()
+	left := end.Sub(w.clock.Now().UTC())
 	for ctx.Err() == nil {
 		now := w.clock.Now().UTC()
+		// end is a wall time, so a clock stepped back would stretch the sleep.
+		if end.Sub(now) > left {
+			end = now.Add(left)
+		}
 		if !now.Before(end) {
 			break
 		}
+		left = end.Sub(now)
 		w.startListener(ctx, now)
 		until := w.startRead(ctx, now, end)
-		news, expired := w.sleep(ctx, until.Sub(w.clock.Now().UTC()))
+		// Starting either takes time, in which the clock can step back too.
+		news, expired := w.sleep(ctx, min(until.Sub(w.clock.Now().UTC()), left))
 		if ctx.Err() != nil {
 			break
 		}
