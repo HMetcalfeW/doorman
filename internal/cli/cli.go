@@ -17,6 +17,7 @@ import (
 	"github.com/HMetcalfeW/doorman/internal/budget"
 	"github.com/HMetcalfeW/doorman/internal/config"
 	"github.com/HMetcalfeW/doorman/internal/eval"
+	"github.com/HMetcalfeW/doorman/internal/events"
 	"github.com/HMetcalfeW/doorman/internal/ghexec"
 	"github.com/HMetcalfeW/doorman/internal/gitcache"
 	"github.com/HMetcalfeW/doorman/internal/github"
@@ -89,6 +90,10 @@ type Dependencies struct {
 	LaunchdRunner   launchd.Runner
 	ExecPath        func() (string, error)
 	UID             func() int
+	// EventSource and EventFetcherFactory turn event wake-ups on. Only
+	// DefaultDependencies sets them, so no other caller starts a listener.
+	EventSource         events.Source
+	EventFetcherFactory func(opts FetcherOptions) (github.SnapshotFetcher, func(), error)
 }
 
 // DefaultDependencies returns production dependencies backed by os.UserHomeDir,
@@ -101,17 +106,13 @@ func DefaultDependencies(version string) Dependencies {
 		Clock:       realClock{},
 		RandFloat64: rand.Float64,
 		FetcherFactory: func(opts FetcherOptions) (github.SnapshotFetcher, func(), error) {
-			sup := ghexec.NewSupervisor(ghexec.Options{
-				HomeDir:    opts.HomeDir,
-				SupportDir: opts.SupportDir,
-			})
-			client := github.NewClient(github.ClientOptions{
-				Runner: sup,
-				Budget: opts.Budget,
-				Cache:  gitcache.New(),
-				Now:    opts.Now,
-			})
-			return client, sup.ShutdownForExit, nil
+			return newGHFetcher(opts, ghexec.DefaultMaxActiveGH)
+		},
+		// One slot each, apart from the polls', so that a hung event child
+		// cannot keep a poll from running.
+		EventSource: ghexec.NewSupervisor(ghexec.Options{MaxActiveGH: 1}),
+		EventFetcherFactory: func(opts FetcherOptions) (github.SnapshotFetcher, func(), error) {
+			return newGHFetcher(opts, 1)
 		},
 		GHRunnerFactory: func(homeDir, supportDir string) (ghexec.Runner, string, func(), error) {
 			ghBin, err := ghexec.ResolveGHBinary(os.Getenv("PATH"), os.Stat)
@@ -134,6 +135,22 @@ func DefaultDependencies(version string) Dependencies {
 		ExecPath:       os.Executable,
 		UID:            os.Getuid,
 	}
+}
+
+// newGHFetcher returns a fetcher with its own supervisor and git cache.
+func newGHFetcher(opts FetcherOptions, maxActiveGH int) (github.SnapshotFetcher, func(), error) {
+	sup := ghexec.NewSupervisor(ghexec.Options{
+		HomeDir:     opts.HomeDir,
+		SupportDir:  opts.SupportDir,
+		MaxActiveGH: maxActiveGH,
+	})
+	client := github.NewClient(github.ClientOptions{
+		Runner: sup,
+		Budget: opts.Budget,
+		Cache:  gitcache.New(),
+		Now:    opts.Now,
+	})
+	return client, sup.ShutdownForExit, nil
 }
 
 func (d Dependencies) withDefaults() Dependencies {
