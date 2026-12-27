@@ -96,9 +96,11 @@ doorman wait --repo OWNER/REPO --pr 42 --head <40-hex-sha> --phase review|merge 
 
 #### Event wake-ups
 
-While it has something to wait for, `wait` also listens for pull request events with `gh event listen` and reads the PR again soon after one arrives. It can then end earlier on `merged`, `merged_different_head`, `closed`, `stale_head`, `conflict`, `changes_requested`, `needs_update`, `awaiting_human` or a failed check (`ci_failed`). A pass (`review_passed` or `ready_to_merge`) still comes only from the scheduled polls, and polling never stops. The extra reads, at most 20 per `wait`, add to your API use. A policy with a `comment_score` reviewer starts no listener and only polls.
+While it has something to wait for, `wait` also listens for pull request events with `gh event listen` and reads the PR again soon after one arrives. It can then end earlier on `merged`, `merged_different_head`, `closed`, `stale_head`, `conflict`, `changes_requested`, `needs_update`, `awaiting_human` or a failed check (`ci_failed`). A pass (`review_passed` or `ready_to_merge`) still comes only from the scheduled polls, and polling never stops, with one exception: an event read that hits a rate limit starts the shared cool-down, which holds the scheduled polls too. The extra reads, at most 20 per `wait`, add to your API use. A policy with a `comment_score` reviewer starts no listener and only polls.
 
 This uses GitHub Event Streams, a public preview that needs a recent `gh`. Listening creates an event subscription on your account. Subscriptions expire after 24 hours, an account has a limited number of them, and doorman never deletes one.
+
+With stored `gh` auth (no `GH_TOKEN`), a `gh event listen` process can stay running for up to about two minutes after `wait` exits. This is on purpose: doorman does not signal it, as it may be refreshing the token.
 
 If events fail, `wait` prints one line to stderr, `doorman wait: events unavailable (<word>); polling`, and only polls until it ends; the next `wait` tries again. The word is `not_enabled`, `auth`, `limit`, `deleted` or `stream_died`. On an account without the preview, every pending `wait` that starts a listener prints that line. Set [`events.enabled`](#top-level-keys) to `false` to turn all of this off.
 
