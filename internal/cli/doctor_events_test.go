@@ -183,12 +183,12 @@ func TestDoctorEventSubscriptions(t *testing.T) {
 		{"no login", "", fromSource("from-source-auth-none.stderr.txt", 4), warn("auth")},
 		{"limit", "", fromSource("from-source-limit.stderr.txt", 1), warn("limit")},
 		{"deleted", "", fromSource("from-source-deleted.stderr.txt", 1), warn("deleted")},
-		{"other failure", "", fromSource("from-source-not-found-pull-request.stderr.txt", 1), warn("stream_died")},
-		{"timed out", "", eventFailure(ghexec.ErrTimedOut), warn("stream_died")},
-		{"could not start", "", eventFailure(errors.New("start gh: https://example.invalid")), warn("stream_died")},
-		{"empty stdout", "", eventList(""), warn("stream_died")},
-		{"not a list", "", eventList(`{"id":"SUB_SECRET_0"}`), warn("stream_died")},
-		{"truncated list", "", eventList(`[{"id":"SUB_SECRET_0"}`), warn("stream_died")},
+		{"other failure", "", fromSource("from-source-not-found-pull-request.stderr.txt", 1), warn("list_failed")},
+		{"timed out", "", eventFailure(ghexec.ErrTimedOut), warn("list_failed")},
+		{"could not start", "", eventFailure(errors.New("start gh: https://example.invalid")), warn("list_failed")},
+		{"empty stdout", "", eventList(""), warn("list_failed")},
+		{"not a list", "", eventList(`{"id":"SUB_SECRET_0"}`), warn("list_failed")},
+		{"truncated list", "", eventList(`[{"id":"SUB_SECRET_0"}`), warn("list_failed")},
 	}
 	wantArgs := []string{"event", "subscription", "list", "--limit", "100", "--json", "id"}
 

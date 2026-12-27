@@ -358,6 +358,10 @@ func eventsUnavailable(err error) DoctorCheck {
 		status, stderr = exitErr.ExitCode, exitErr.Stderr
 	}
 	word := events.FallbackWord(status, stderr)
+	// The catch-all word speaks of a stream, and listing opens none.
+	if word == events.WordStreamDied {
+		word = "list_failed"
+	}
 	check := DoctorCheck{Name: "event_subscriptions", Status: "warn", Detail: fmt.Sprintf("unavailable (%s)", word)}
 	if word == events.WordNotEnabled {
 		check.Guidance = "This account does not have the event subscriptions preview. Set events.enabled to false in ~/.config/doorman/config.json to silence wait's events message; wait polls either way."
