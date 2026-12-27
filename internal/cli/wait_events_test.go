@@ -127,6 +127,14 @@ func (c *scriptClock) Sleep(ctx context.Context, d time.Duration) error {
 	return ctx.Err()
 }
 
+// awaitCut holds time still while pending input cuts a poll sleep. Input taken
+// before Sleep was entered has already left the loop in the shorter delay.
+func (c *scriptClock) awaitCut() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sleeps[len(c.sleeps)-1] > eventReadDelay
+}
+
 type fakeStream struct {
 	lines  chan []byte
 	done   chan struct{}
@@ -728,7 +736,7 @@ func TestWaitEventReadTiming(t *testing.T) {
 			return statePending, nil
 		}
 		// Hold the clock until the buffered line has cut the sleep.
-		r.step(30*s+time.Millisecond, true, func() bool { return true })
+		r.step(30*s+time.Millisecond, true, r.clk.awaitCut)
 		r.read(33*s + time.Millisecond)
 		r.wantExit(r.run(), eval.ExitMerged, 33)
 	})
@@ -1363,7 +1371,7 @@ func newChildRig(t *testing.T, token bool, listenBody string) *childRig {
 // awaitHungChildren waits for the listener's event to cut the sleep and for the
 // read child to hang.
 func (c *childRig) awaitHungChildren() {
-	c.step(1*s, true, func() bool { return true })
+	c.step(1*s, true, c.clk.awaitCut)
 	c.step(4*s, false, func() bool {
 		got := make(chan error, 1)
 		go func() {
@@ -1496,7 +1504,7 @@ func TestWaitEventsShutdown(t *testing.T) {
 		c := newChildRig(t, true, `(read x < "$dir/listen") & exit 8`)
 		t.Cleanup(func() { _, _ = c.listenGate.WriteString("go\n") })
 		c.pollState = changing(30*s, statePending, stateMerged)
-		c.step(1*s, true, func() bool { return true })
+		c.step(1*s, true, c.clk.awaitCut)
 		c.step(2*s, false, func() bool {
 			for deadline := time.Now().Add(rigFailsafe); c.listener.Stats().ActiveGHSlots != 0; runtime.Gosched() {
 				if time.Now().After(deadline) {
