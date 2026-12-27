@@ -1058,6 +1058,23 @@ func TestWaitEventSleepAndTheClock(t *testing.T) {
 		assertDurations(t, "sleeps", r.clk.sleeps, 30, 3, 27, 20)
 	})
 
+	t.Run("nor one stepped back at a later cut", func(t *testing.T) {
+		t.Parallel()
+		r := newWaitRig(t)
+		r.pollState = mergedOnSecondPoll()
+		r.event(10 * s)
+		r.step(20*s, true, func() bool {
+			r.clk.stepBack(10 * time.Minute)
+			r.source.current().lines <- []byte(wakeLine)
+			return true
+		})
+		if code := r.run(); code != eval.ExitMerged {
+			t.Fatalf("exit = %d, want %d (stderr=%q)", code, eval.ExitMerged, r.stderr.String())
+		}
+		// 17s were left when the sleep cut at 20s began, at 13s.
+		assertDurations(t, "sleeps", r.clk.sleeps, 30, 3, 17, 17)
+	})
+
 	t.Run("nor one stepped back while the listener starts", func(t *testing.T) {
 		t.Parallel()
 		r := newWaitRig(t)
@@ -1427,6 +1444,18 @@ func (f runnerReads) FetchPRSnapshot(ctx context.Context, _ github.FetchRequest)
 	return f.read(ctx)
 }
 
+// writeExecutable writes a file that a test goes on to run. A child forked while
+// the file is open for writing inherits the descriptor, and Linux then fails the
+// exec with ETXTBSY, so forks are held off until the file is closed.
+func writeExecutable(t *testing.T, path, content string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+		t.Fatalf("write executable: %v", err)
+	}
+}
+
 func newChildRig(t *testing.T, token bool, listenBody string) *childRig {
 	t.Helper()
 	c := &childRig{waitRig: newWaitRig(t), dir: t.TempDir()}
@@ -1452,9 +1481,7 @@ func newChildRig(t *testing.T, token bool, listenBody string) *childRig {
 		"else\n  echo $$ > \"$dir/read.pid\"\n  echo in > \"$dir/entered\"\n  read x < \"$dir/read\"\nfi\n",
 		c.dir, wakeLine, listenBody)
 	gh := filepath.Join(c.dir, "gh")
-	if err := os.WriteFile(gh, []byte(script), 0o700); err != nil {
-		t.Fatalf("write fake gh: %v", err)
-	}
+	writeExecutable(t, gh, script)
 
 	supervisor := func() *ghexec.Supervisor {
 		env := map[string]string{}

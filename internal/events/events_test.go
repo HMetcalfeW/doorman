@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -107,7 +108,11 @@ func TestSupervisorStreamDrivesLease(t *testing.T) {
 			script := filepath.Join(t.TempDir(), "gh")
 			body := "#!/bin/sh\n[ \"$1 $2 $4\" = \"event listen " + testPRURL + "\" ] || exit 2\n" +
 				"cat '" + event + "'\n" + tc.end + "\n"
-			if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+			// A fork during the write would leave Linux refusing the exec with ETXTBSY.
+			syscall.ForkLock.RLock()
+			err := os.WriteFile(script, []byte(body), 0o700)
+			syscall.ForkLock.RUnlock()
+			if err != nil {
 				t.Fatalf("write fake gh: %v", err)
 			}
 			sup := ghexec.NewSupervisor(ghexec.Options{

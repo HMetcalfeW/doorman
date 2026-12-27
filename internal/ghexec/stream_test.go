@@ -582,9 +582,7 @@ func TestStreamStartFailures(t *testing.T) {
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()
 	notExecutable := filepath.Join(t.TempDir(), "gh")
-	if err := os.WriteFile(notExecutable, []byte("#!/nonexistent/interpreter\n"), 0o700); err != nil {
-		t.Fatalf("write fake gh: %v", err)
-	}
+	writeExecutable(t, notExecutable, "#!/nonexistent/interpreter\n")
 
 	tests := []struct {
 		name    string

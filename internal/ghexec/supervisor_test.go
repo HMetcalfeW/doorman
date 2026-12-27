@@ -144,10 +144,20 @@ func (c *fakeClock) Advance(d time.Duration) {
 func writeFakeScript(t *testing.T, dir, name, body string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o700); err != nil {
-		t.Fatalf("write fake script: %v", err)
-	}
+	writeExecutable(t, p, "#!/bin/sh\n"+body+"\n")
 	return p
+}
+
+// writeExecutable writes a file that a test goes on to run. A child forked while
+// the file is open for writing inherits the descriptor, and Linux then fails the
+// exec with ETXTBSY, so forks are held off until the file is closed.
+func writeExecutable(t *testing.T, path, content string) {
+	t.Helper()
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+		t.Fatalf("write executable: %v", err)
+	}
 }
 
 func waitCondition(t *testing.T, desc string, pred func() bool) {
