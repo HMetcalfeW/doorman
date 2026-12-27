@@ -531,6 +531,9 @@ func (r *fakeLaunchdRunner) Run(ctx context.Context, args ...string) (string, st
 	if fn != nil {
 		return fn(ctx, args...)
 	}
+	if args[0] == "print" {
+		return "", "Could not find service", errors.New("not loaded")
+	}
 	return "", "", nil
 }
 
@@ -651,6 +654,9 @@ func TestSweepInstallAndUninstallCLI(t *testing.T) {
 		runFn: func(_ context.Context, args ...string) (string, string, error) {
 			if len(args) > 0 && args[0] == "bootstrap" {
 				return "", "bootstrap refused", errors.New("exit status 5")
+			}
+			if len(args) > 0 && args[0] == "print" {
+				return "", "Could not find service", errors.New("not loaded")
 			}
 			return "", "", nil
 		},
