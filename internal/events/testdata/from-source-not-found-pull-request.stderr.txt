@@ -1,0 +1,1 @@
+could not subscribe to https://github.com/OWNER/REPO/pull/PR_NUMBER; the pull request was not found, or you cannot access it: resource not found: HTTP 404: Not Found (https://api.github.com/event-subscriptions)

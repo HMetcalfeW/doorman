@@ -1,0 +1,2 @@
+HTTP 401: Bad credentials (https://api.github.com/event-subscriptions)
+Try authenticating with:  gh auth refresh -h github.com

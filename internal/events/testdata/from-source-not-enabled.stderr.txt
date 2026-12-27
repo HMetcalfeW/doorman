@@ -1,0 +1,2 @@
+event subscriptions are in preview and not enabled for this account: HTTP 403: Event subscriptions are not enabled for this account (https://api.github.com/event-subscriptions)
+To join the preview waitlist, see: https://gh.io/event-streams-docs

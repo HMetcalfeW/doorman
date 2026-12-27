@@ -1,0 +1,6 @@
+Listening for events.
+Changes made before this point are not reported; read the current state now.
+Event stream ended (REASON), reconnecting.
+Listening for events.
+Changes made before this point are not reported; read the current state now.
+Event stream closed, reconnecting.
