@@ -16,7 +16,7 @@ Rules for anyone, human or agent, changing this repository.
 - Work on a `feat/`, `fix/`, `docs/`, `test/`, or `chore/` branch, never directly on `main`.
 - Conventional commits with a scope (`feat(config): ...`), first line under 72 characters, signed and signed off (`git commit -S --signoff`).
 - Sync with `main` by merge, never by rebase.
-- Agents merge here: the host session squash-merges its own scored PR with `gh pr merge <n> --squash --match-head-commit <scored sha>`, under the merge conditions in the `HMetcalfeW/agent-workflows` playbook. `main` has no required check, so the CI job `format, vet, build, test, fuzz, corpus` must be green on the scored head. Tags and releases stay with the maintainer. This is about agents working on this repository, not about Doorman itself, which stays read-only toward GitHub.
+- Agents merge here: the host session squash-merges its own scored PR with `gh pr merge <n> --squash --match-head-commit <scored sha>`, under the merge conditions in the `HMetcalfeW/agentic-workflows` playbook. `main` has no required check, so the CI job `format, vet, build, test, fuzz, corpus` must be green on the scored head. Tags and releases stay with the maintainer. This is about agents working on this repository, not about Doorman itself, which stays read-only toward GitHub.
 - Zero AI attribution (`Co-Authored-By`, "Generated with", session links) in commits, PRs, or files.
 - Zero secrets, real host paths (`/Users/...`), or private account data in committed code, tests, or fixtures.
 - Comments explain a non-obvious *why* only — no plan, finding, review, or PR IDs and no history ("used to", "now").
