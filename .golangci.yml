@@ -1,0 +1,24 @@
+version: "2"
+
+linters:
+  default: none
+  enable:
+    - govet
+    - nilguard
+    - nolintlint
+  settings:
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+    custom:
+      nilguard:
+        type: module
+        description: "Enforces defensive nil-check policy before pointer dereferences"
+        original-url: "https://github.com/HMetcalfeW/nilguard"
+        settings:
+          strict: false
+          exclude-tests: true
+
+formatters:
+  enable:
+    - gofmt

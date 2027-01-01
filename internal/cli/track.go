@@ -534,7 +534,9 @@ func runTrackList(args []string, stdout, stderr io.Writer, deps Dependencies) in
 
 	watches := make([]*registry.WatchRecord, 0, len(wireIDs))
 	for _, wid := range wireIDs {
-		watches = append(watches, reg.Watches[wid])
+		if w := reg.Watches[wid]; w != nil {
+			watches = append(watches, w)
+		}
 	}
 	terminals := reg.RecentTerminals
 	if terminals == nil {

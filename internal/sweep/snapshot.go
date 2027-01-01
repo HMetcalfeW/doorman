@@ -73,7 +73,7 @@ func IsPositiveKind(kind externalwire.Kind) bool {
 // snapshot strictly bounded to <= 12 notices and <= 16,384 UTF-8 bytes.
 func BuildSnapshot(reg *registry.Registry, nowUnix int64) (ProjectedSnapshot, error) {
 	if reg == nil {
-		reg = registry.NewEmpty()
+		reg = &registry.Registry{}
 	}
 
 	liveWireIDs := make(map[string]struct{}, len(reg.Watches))
